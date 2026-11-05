@@ -1,13 +1,15 @@
 import hmac
 import logging
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Annotated
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 
 from app.config import API_KEY, APP_ENV, MODEL_PATH
+from app.converter import convert_prediction_fields, is_closed_booking_status
 from app.features import (
     availability_request_to_features,
     request_to_features,
@@ -27,6 +29,13 @@ from app.schemas import (
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+_IST = ZoneInfo("Asia/Kolkata")
+
+
+def _ensure_valid_observation_window(journey_date: date, observed_at: datetime) -> None:
+    local_observation_date = observed_at.astimezone(_IST).date()
+    if (journey_date - local_observation_date).days < 0:
+        raise ValueError("journey_date must not be before observed_at in Indian Standard Time")
 
 
 def create_app(
@@ -44,7 +53,7 @@ def create_app(
     application = FastAPI(
         title="Rail Confirmation Probability API",
         description="Estimates the chance that every passenger on a booking is fully confirmed.",
-        version="1.1.0",
+        version="1.2.0",
         docs_url="/docs" if APP_ENV != "production" else None,
         redoc_url=None,
         lifespan=lifespan,
@@ -52,17 +61,14 @@ def create_app(
     application.state.model_store = store
 
     async def require_api_key(
-        x_api_key: Annotated[str | None, Header()] = None,
+        x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
     ) -> None:
         if len(configured_api_key) < 32:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="A strong API_KEY of at least 32 characters must be configured",
             )
-        if x_api_key is None or not hmac.compare_digest(
-            x_api_key,
-            configured_api_key,
-        ):
+        if not x_api_key or not hmac.compare_digest(x_api_key, configured_api_key):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid or missing API key",
@@ -137,17 +143,32 @@ def create_app(
                 detail="No trained confirmation model is loaded",
             )
 
-        try:
-            features = request_to_features(payload)
-        except ValueError as error:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=str(error),
-            ) from error
+        if is_closed_booking_status(payload.current_status):
+            try:
+                _ensure_valid_observation_window(payload.journey_date, payload.observed_at)
+            except ValueError as error:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=str(error),
+                ) from error
+            raw_prob = 0.0
+        else:
+            try:
+                features = request_to_features(payload)
+            except ValueError as error:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=str(error),
+                ) from error
+            raw_prob = _predict_probabilities(model_store, features)[0]
 
-        probabilities = _predict_probabilities(model_store, features)
+        converted = convert_prediction_fields(
+            raw_prob,
+            raw_status=payload.current_status,
+            passenger_count=payload.passenger_count,
+        )
         return PredictionResponse(
-            confirmation_probability=round(probabilities[0], 6),
+            **converted,
             model_version=model_store.model_version or "unknown",
             prediction_generated_at=datetime.now(timezone.utc),
         )
@@ -173,17 +194,33 @@ def create_app(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="No trained confirmation model is loaded",
             )
-        try:
-            features = availability_request_to_features(payload)
-        except ValueError as error:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=str(error),
-            ) from error
 
-        probabilities = _predict_probabilities(model_store, features)
+        if is_closed_booking_status(payload.availability_status):
+            try:
+                _ensure_valid_observation_window(payload.journey_date, payload.observed_at)
+            except ValueError as error:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=str(error),
+                ) from error
+            raw_prob = 0.0
+        else:
+            try:
+                features = availability_request_to_features(payload)
+            except ValueError as error:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=str(error),
+                ) from error
+            raw_prob = _predict_probabilities(model_store, features)[0]
+
+        converted = convert_prediction_fields(
+            raw_prob,
+            raw_status=payload.availability_status,
+            passenger_count=payload.passenger_count,
+        )
         return PredictionResponse(
-            confirmation_probability=round(probabilities[0], 6),
+            **converted,
             model_version=model_store.model_version or "unknown",
             prediction_generated_at=datetime.now(timezone.utc),
         )
@@ -205,27 +242,46 @@ def create_app(
                 detail="No trained confirmation model is loaded",
             )
 
+        feature_rows: list[pd.DataFrame] = []
+        active_indices: list[int] = []
+        raw_probs: list[float] = [0.0] * len(payload.predictions)
+
         try:
-            feature_rows = [request_to_features(item) for item in payload.predictions]
-            features = pd.concat(feature_rows, ignore_index=True)
+            for index, item in enumerate(payload.predictions):
+                if is_closed_booking_status(item.current_status):
+                    _ensure_valid_observation_window(item.journey_date, item.observed_at)
+                else:
+                    feature_rows.append(request_to_features(item))
+                    active_indices.append(index)
         except ValueError as error:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail=str(error),
             ) from error
 
-        probabilities = _predict_probabilities(model_store, features)
+        if feature_rows:
+            features = pd.concat(feature_rows, ignore_index=True)
+            scored_probs = _predict_probabilities(model_store, features)
+            for idx, prob in zip(active_indices, scored_probs):
+                raw_probs[idx] = prob
+
         generated_at = datetime.now(timezone.utc)
         version = model_store.model_version or "unknown"
-        results = [
-            BulkPredictionItemResponse(
-                index=index,
-                confirmation_probability=round(probability, 6),
-                model_version=version,
-                prediction_generated_at=generated_at,
+        results: list[BulkPredictionItemResponse] = []
+        for index, (item, probability) in enumerate(zip(payload.predictions, raw_probs)):
+            converted = convert_prediction_fields(
+                probability,
+                raw_status=item.current_status,
+                passenger_count=item.passenger_count,
             )
-            for index, probability in enumerate(probabilities)
-        ]
+            results.append(
+                BulkPredictionItemResponse(
+                    index=index,
+                    **converted,
+                    model_version=version,
+                    prediction_generated_at=generated_at,
+                )
+            )
         return BulkPredictionResponse(
             predictions=results,
             model_version=version,

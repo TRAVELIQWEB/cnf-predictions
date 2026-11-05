@@ -213,4 +213,107 @@ def test_hot_reload_and_model_info_endpoints(tmp_path: Path) -> None:
         pred = client.post("/v1/predict", json=payload, headers={"X-API-Key": TEST_API_KEY})
         assert pred.status_code == 200
         assert pred.json()["confirmation_probability"] == 0.88
+        assert pred.json()["prediction_percentage"] == 88
+        assert pred.json()["prediction"] == "88% Chance"
         assert pred.json()["confirmation_band"] == "VERY_HIGH"
+
+        regret_pred = client.post(
+            "/v1/predict/availability",
+            json={
+                "train_no": "22210",
+                "from_station": "NZM",
+                "to_station": "MMCT",
+                "travel_class": "2S",
+                "quota": "GN",
+                "availability_status": "REGRET",
+                "journey_date": "2026-11-10",
+                "observed_at": "2026-11-05T13:41:37+05:30",
+                "passenger_count": 1,
+            },
+            headers={"X-API-Key": TEST_API_KEY},
+        )
+        assert regret_pred.status_code == 200
+        assert regret_pred.json()["prediction"] == "No More Booking"
+        assert regret_pred.json()["prediction_percentage"] == 0
+
+        avail_pred = client.post(
+            "/v1/predict/availability",
+            json={
+                "train_no": "04002",
+                "from_station": "NZM",
+                "to_station": "DDR",
+                "travel_class": "2A",
+                "quota": "GN",
+                "availability_status": "AVAILABLE-0064",
+                "journey_date": "2026-11-10",
+                "observed_at": "2026-11-05T14:58:05+05:30",
+                "passenger_count": 1,
+            },
+            headers={"X-API-Key": TEST_API_KEY},
+        )
+        assert avail_pred.status_code == 200
+        # DummyEstimator returns 0.88; verify real >=0.99 formatting via DummyEstimator(0.999)
+        joblib.dump(
+            {
+                "model": DummyEstimator(0.9994),
+                "model_version": "hgb-v3",
+                "trained_at": "2026-11-05T12:00:00+00:00",
+                "feature_columns": list(FEATURE_COLUMNS),
+                "metrics": {"roc_auc": 0.94},
+            },
+            model_path,
+        )
+        client.post("/v1/model/reload", headers={"X-API-Key": TEST_API_KEY})
+        avail_full = client.post(
+            "/v1/predict/availability",
+            json={
+                "train_no": "04002",
+                "from_station": "NZM",
+                "to_station": "DDR",
+                "travel_class": "2A",
+                "quota": "GN",
+                "availability_status": "AVAILABLE-0064",
+                "journey_date": "2026-11-10",
+                "observed_at": "2026-11-05T14:58:05+05:30",
+                "passenger_count": 1,
+            },
+            headers={"X-API-Key": TEST_API_KEY},
+        )
+        assert avail_full.json()["prediction"] == "Available"
+        assert avail_full.json()["prediction_percentage"] == 100
+
+
+def test_converter_function_maps_all_upstream_display_formats() -> None:
+    from app.converter import convert_prediction_fields
+
+    assert convert_prediction_fields(0.852, raw_status="RLWL19/WL11") == {
+        "confirmation_probability": 0.852,
+        "prediction_percentage": 85,
+        "prediction": "85% Chance",
+        "confirmation_band": "VERY_HIGH",
+    }
+    assert convert_prediction_fields(0.291, raw_status="PQWL155/WL111") == {
+        "confirmation_probability": 0.291,
+        "prediction_percentage": 29,
+        "prediction": "Low Chance",
+        "confirmation_band": "LOW",
+    }
+    assert convert_prediction_fields(0.9994, raw_status="AVAILABLE-0064", passenger_count=2) == {
+        "confirmation_probability": 0.9994,
+        "prediction_percentage": 100,
+        "prediction": "Available",
+        "confirmation_band": "VERY_HIGH",
+    }
+    assert convert_prediction_fields(0.9994, raw_status="CNF") == {
+        "confirmation_probability": 0.9994,
+        "prediction_percentage": 100,
+        "prediction": "Confirmed",
+        "confirmation_band": "VERY_HIGH",
+    }
+    assert convert_prediction_fields(0.75, raw_status="REGRET") == {
+        "confirmation_probability": 0.0,
+        "prediction_percentage": 0,
+        "prediction": "No More Booking",
+        "confirmation_band": "LOW",
+    }
+

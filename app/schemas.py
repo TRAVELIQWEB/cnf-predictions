@@ -1,22 +1,15 @@
 from datetime import date, datetime, timezone
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.converter import (
+    ConfirmationBand,
+    convert_prediction_fields,
+    is_closed_booking_status,
+    probability_to_band,
+)
 from app.features import parse_current_status
-
-
-ConfirmationBand = Literal["VERY_HIGH", "HIGH", "MEDIUM", "LOW"]
-
-
-def probability_to_band(probability: float) -> ConfirmationBand:
-    if probability >= 0.85:
-        return "VERY_HIGH"
-    if probability >= 0.65:
-        return "HIGH"
-    if probability >= 0.35:
-        return "MEDIUM"
-    return "LOW"
 
 
 class PredictionContext(BaseModel):
@@ -52,7 +45,8 @@ class PredictionRequest(PredictionContext):
     @field_validator("current_status")
     @classmethod
     def validate_status(cls, value: str) -> str:
-        parse_current_status(value)
+        if not is_closed_booking_status(value):
+            parse_current_status(value)
         return value.upper()
 
 
@@ -62,7 +56,8 @@ class AvailabilityPredictionRequest(PredictionContext):
     @field_validator("availability_status")
     @classmethod
     def validate_availability_status(cls, value: str) -> str:
-        parse_current_status(value)
+        if not is_closed_booking_status(value):
+            parse_current_status(value)
         return value.upper()
 
 
@@ -74,6 +69,8 @@ class BulkPredictionRequest(BaseModel):
 
 class PredictionResponse(BaseModel):
     confirmation_probability: Annotated[float, Field(ge=0, le=1)]
+    prediction_percentage: Annotated[int, Field(ge=0, le=100)] = 0
+    prediction: str = ""
     confirmation_band: ConfirmationBand = "LOW"
     prediction_scope: str = "all passengers fully confirmed by chart preparation"
     model_version: str
@@ -81,8 +78,12 @@ class PredictionResponse(BaseModel):
     disclaimer: str = "Estimate only; this is not an official railway status or guarantee."
 
     @model_validator(mode="after")
-    def populate_band(self) -> "PredictionResponse":
+    def populate_derived_fields(self) -> "PredictionResponse":
         self.confirmation_band = probability_to_band(self.confirmation_probability)
+        if not self.prediction:
+            converted = convert_prediction_fields(self.confirmation_probability)
+            self.prediction = str(converted["prediction"])
+            self.prediction_percentage = int(converted["prediction_percentage"])
         return self
 
 

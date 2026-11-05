@@ -331,13 +331,16 @@ class RailConfirmationPredictor(BaseEstimator, ClassifierMixin):
         cnf_mask = status_arr == "CNF"
         pos_probs[cnf_mask] = self.cnf_probability_
 
+        regret_mask = status_arr == "REGRET"
+        pos_probs[regret_mask] = 0.0
+
         avail_mask = status_arr == "AVAILABLE"
         sufficient_avail = avail_mask & ((status_num_arr == 0) | (status_num_arr >= pax_arr))
         pos_probs[sufficient_avail] = self.cnf_probability_
 
         partial_avail = avail_mask & ~sufficient_avail
 
-        uncertain_mask = (~cnf_mask & ~avail_mask) | partial_avail
+        uncertain_mask = (~cnf_mask & ~regret_mask & ~avail_mask) | partial_avail
         if np.any(uncertain_mask):
             uncertain_df = df.loc[uncertain_mask].copy().reset_index(drop=True)
             if np.any(partial_avail):
