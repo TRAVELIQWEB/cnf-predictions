@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+.env
+.env.*
+!.env.example
+!.env.api.example
+secret.txt
+models/*.joblib
+!models/.gitkeep
