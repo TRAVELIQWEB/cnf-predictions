@@ -21,20 +21,24 @@ py -3.12 -m venv .venv
 python -m pip install -r requirements.txt
 ```
 
-Create an API-only environment file, separate from the MongoDB credentials in `.env`:
+Use the project-root `.env` file for both the API and existing local configuration. Keep existing MongoDB settings; add or update these API settings in that file:
 
 ```powershell
-Copy-Item .env.api.example .env.api
 $apiKey = python -c "import secrets; print(secrets.token_hex(32))"
-$envLines = Get-Content .env.api
-$envLines = $envLines -replace '^API_KEY=.*$', "API_KEY=$apiKey"
-Set-Content -Path .env.api -Value $envLines -Encoding ascii
+$envLines = if (Test-Path .env) { Get-Content .env } else { @() }
+foreach ($name in @("APP_ENV", "API_KEY", "MODEL_PATH")) {
+    $envLines = @($envLines | Where-Object { $_ -notmatch "^$name=" })
+}
+$envLines += "APP_ENV=development"
+$envLines += "API_KEY=$apiKey"
+$envLines += "MODEL_PATH=models/confirmation_model.joblib"
+Set-Content -Path .env -Value $envLines -Encoding ascii
 ```
 
-This writes a random 64-character API key to the ignored `.env.api` file without printing it. Start the API:
+This preserves other `.env` settings and writes a new random API key without printing it. Start the API:
 
 ```powershell
-uvicorn app.main:app --env-file .env.api --host 127.0.0.1 --port 8000
+uvicorn app.main:app --env-file .env --host 127.0.0.1 --port 8000
 ```
 
 For tests and training-data validation, install the development dependencies with `python -m pip install -r requirements-dev.txt`.
@@ -138,7 +142,7 @@ The bulk response contains `predictions`, where every result has `index`, `confi
 PowerShell test request from a second terminal (loads the same key without displaying it):
 
 ```powershell
-$apiKey = ((Get-Content .env.api | Where-Object { $_ -like 'API_KEY=*' }) -replace '^API_KEY=', '')
+$apiKey = ((Get-Content .env | Where-Object { $_ -like 'API_KEY=*' }) -replace '^API_KEY=', '')
 $headers = @{ "X-API-Key" = $apiKey }
 $body = @{
     train_no = "12345"
