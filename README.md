@@ -68,15 +68,19 @@ Successful response:
 ```json
 {
   "confirmation_probability": 0.73,
+  "prediction_percentage": 73,
+  "prediction": "73% Chance",
   "confirmation_band": "HIGH",
   "prediction_scope": "all passengers fully confirmed by chart preparation",
-  "model_version": "hgb-20261104T131500Z",
-  "prediction_generated_at": "2026-11-04T13:15:00+00:00",
+  "model_version": "hgb-20261105T045052Z",
+  "prediction_generated_at": "2026-11-05T10:15:00+00:00",
   "disclaimer": "Estimate only; this is not an official railway status or guarantee."
 }
 ```
 
-`confirmation_band` maps `confirmation_probability` into UI-ready tiers: `VERY_HIGH` (`>= 0.85`), `HIGH` (`>= 0.65`), `MEDIUM` (`>= 0.35`), and `LOW` (`< 0.35`).
+- `prediction_percentage` is an integer `0`–`100` (`100` for open `AVAILABLE` / `CNF`, `0` for `REGRET`, and rounded percentage for Waitlist/RAC).
+- `prediction` returns upstream-compatible display text: `"Available"`, `"Confirmed"`, `"No More Booking"` (for `REGRET`), `"<N>% Chance"` (`>= 30%`), or `"Low Chance"` (`< 30%`).
+- `confirmation_band` maps `confirmation_probability` into UI-ready tiers: `VERY_HIGH` (`>= 0.85`), `HIGH` (`>= 0.65`), `MEDIUM` (`>= 0.35`), and `LOW` (`< 0.35`).
 
 Map the API's snake_case fields from the rail service's camelCase fields. Use an actual current passenger/PNR status for `current_status`, not an availability value from a different date. Normalize the status into one current code and position (such as `GNWL 12`, `RAC 8`, or compound running statuses like `GNWL/18/WL 12` / `RAC 12/RAC 8`); quota aliases (`GENERAL` -> `GN`, `TATKAL` -> `TQ`, `LADIES` -> `LD`) are automatically canonicalized.
 
@@ -131,7 +135,7 @@ Map the API's snake_case fields from the rail service's camelCase fields. Use an
 }
 ```
 
-The bulk response contains `predictions`, where every result has `index`, `confirmation_probability`, `confirmation_band`, `prediction_scope`, `model_version`, `prediction_generated_at`, and `disclaimer`.
+The bulk response contains `predictions`, where every result has `index`, `confirmation_probability`, `prediction_percentage`, `prediction`, `confirmation_band`, `prediction_scope`, `model_version`, `prediction_generated_at`, and `disclaimer`.
 
 ### Model metadata and zero-downtime hot reload
 

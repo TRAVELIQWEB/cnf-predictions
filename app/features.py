@@ -92,10 +92,22 @@ QUOTA_ALIASES: dict[str, str] = {
 }
 
 _STATUS_PATTERN = re.compile(
-    r"^(GNWL|RLWL|PQWL|TQWL|RSWL|RQWL|CKWL|RAC|WL|CNF|CONFIRMED|AVAILABLE|CURR_AVBL|AVL)"
+    r"^(GNWL|RLWL|PQWL|TQWL|RSWL|RQWL|CKWL|RAC|WL|CNF|CONFIRMED|AVAILABLE|CURR_AVBL|AVL"
+    r"|REGRET|NOT[ _-]?AVAILABLE|NO[ _-]?MORE[ _-]?BOOKING)"
     r"(?:\s*[/ -]\s*|\s*)(\d+)?(?:\s*/\s*[A-Z0-9 _-]+)*$",
     re.IGNORECASE,
 )
+_REGRET_ALIASES = {
+    "REGRET",
+    "NOT AVAILABLE",
+    "NOT_AVAILABLE",
+    "NOT-AVAILABLE",
+    "NOTAVAILABLE",
+    "NO MORE BOOKING",
+    "NO_MORE_BOOKING",
+    "NO-MORE-BOOKING",
+    "NOMOREBOOKING",
+}
 _RUNNING_STATUS_TAIL_PATTERN = re.compile(
     r"/\s*(?:GNWL|RLWL|PQWL|TQWL|RSWL|RQWL|CKWL|RAC|WL)\s*[/ -]?\s*(\d+)\s*$",
     re.IGNORECASE,
@@ -113,6 +125,8 @@ def canonicalize_status_type(status_type: str, quota: str) -> str:
         return "CNF"
     if normalized_status in {"CURR_AVBL", "AVL"}:
         return "AVAILABLE"
+    if normalized_status in _REGRET_ALIASES:
+        return "REGRET"
     if normalized_status == "WL":
         normalized_quota = normalize_quota(quota)
         if normalized_quota in {"TQ", "PT"}:
@@ -129,7 +143,7 @@ def parse_current_status(value: str) -> tuple[str, int]:
     match = _STATUS_PATTERN.fullmatch(cleaned)
     if not match:
         raise ValueError(
-            "current_status must look like 'GNWL 12', 'RAC 3', 'CNF', or 'AVAILABLE 5'"
+            "current_status must look like 'GNWL 12', 'RAC 3', 'CNF', 'AVAILABLE 5', or 'REGRET'"
         )
 
     status_type = match.group(1).upper()
@@ -137,6 +151,8 @@ def parse_current_status(value: str) -> tuple[str, int]:
         status_type = "CNF"
     elif status_type in {"CURR_AVBL", "AVL"}:
         status_type = "AVAILABLE"
+    elif status_type in _REGRET_ALIASES:
+        return "REGRET", 0
 
     if status_type == "CNF":
         return "CNF", 0
