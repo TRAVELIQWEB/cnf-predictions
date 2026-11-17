@@ -79,7 +79,10 @@ class ModelStore:
                 return
 
             stat_result = self.model_path.stat()
-            bundle = self._validate_bundle(joblib.load(self.model_path))
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", category=InconsistentVersionWarning)
+                raw_bundle = joblib.load(self.model_path)
+            bundle = self._validate_bundle(raw_bundle)
             self._bundle = bundle
             self._loaded_mtime_ns = stat_result.st_mtime_ns
             self._loaded_size = stat_result.st_size
@@ -123,7 +126,10 @@ class ModelStore:
                 return False
 
             try:
-                bundle = self._validate_bundle(joblib.load(self.model_path))
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", category=InconsistentVersionWarning)
+                    raw_bundle = joblib.load(self.model_path)
+                bundle = self._validate_bundle(raw_bundle)
             except Exception:
                 if self._bundle is not None:
                     logger.exception(
