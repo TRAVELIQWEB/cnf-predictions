@@ -109,7 +109,7 @@ _LEGACY_MAX_BASE_PROB: dict[str, float] = {
 def _canonicalize_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     out = df[list(FEATURE_COLUMNS)].copy()
     for col in ("train_no", "from_station", "to_station", "travel_class", "festival_tag"):
-        out[col] = out[col].astype(str).str.strip().str.upper()
+        out[col] = [str(v).strip().upper() for v in out[col]]
 
     out["quota"] = [normalize_quota(str(v)) for v in out["quota"]]
     out["status_type"] = [
@@ -117,7 +117,8 @@ def _canonicalize_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         for st, q in zip(out["status_type"], out["quota"])
     ]
     for col in _NUMERIC_COLUMNS:
-        out[col] = pd.to_numeric(out[col], errors="raise").astype(int)
+        if not pd.api.types.is_integer_dtype(out[col].dtype):
+            out[col] = pd.to_numeric(out[col], errors="raise").astype(int)
     return out
 
 
@@ -323,6 +324,7 @@ class RailConfirmationPredictor(BaseEstimator, ClassifierMixin):
     def __getstate__(self) -> dict[str, Any]:
         state = dict(self.__dict__)
         state.pop("_fast_folds_", None)
+        state.pop("_base_tree_cache_", None)
         return state
 
     def _compile_fast_folds(self) -> list[tuple[Any, Any, Any, Any]] | None:
@@ -365,6 +367,7 @@ class RailConfirmationPredictor(BaseEstimator, ClassifierMixin):
             return None
 
         self._fast_folds_ = compiled
+        self._base_tree_cache_ = {}
         return compiled
 
     def _predict_uncertain_fast(self, uncertain_df: pd.DataFrame) -> np.ndarray | None:
@@ -372,14 +375,50 @@ class RailConfirmationPredictor(BaseEstimator, ClassifierMixin):
         if not compiled:
             return None
 
-        n = len(uncertain_df)
-        train_no = uncertain_df["train_no"].tolist()
-        from_stn = uncertain_df["from_station"].tolist()
-        to_stn = uncertain_df["to_station"].tolist()
-        travel_cls = uncertain_df["travel_class"].tolist()
-        quota = uncertain_df["quota"].tolist()
-        status_type = uncertain_df["status_type"].tolist()
-        fest_tag = uncertain_df["festival_tag"].tolist()
+        base_cache: dict[tuple[Any, ...], float] | None = getattr(
+            self, "_base_tree_cache_", None
+        )
+        if base_cache is None:
+            base_cache = {}
+            self._base_tree_cache_ = base_cache
+
+        row_tuples = list(uncertain_df.itertuples(index=False, name=None))
+        n_total = len(row_tuples)
+        out_probs = np.empty(n_total, dtype=np.float64)
+
+        missing_keys: list[tuple[Any, ...]] = []
+        missing_df_indices: list[int] = []
+        missing_targets: dict[tuple[Any, ...], list[int]] = {}
+
+        for idx, row_t in enumerate(row_tuples):
+            cached = base_cache.get(row_t)
+            if cached is not None:
+                out_probs[idx] = cached
+            else:
+                bucket = missing_targets.get(row_t)
+                if bucket is None:
+                    missing_targets[row_t] = [idx]
+                    missing_keys.append(row_t)
+                    missing_df_indices.append(idx)
+                else:
+                    bucket.append(idx)
+
+        if not missing_df_indices:
+            return out_probs
+
+        sub_df = (
+            uncertain_df
+            if len(missing_df_indices) == n_total
+            else uncertain_df.iloc[missing_df_indices]
+        )
+        n = len(sub_df)
+        train_no = sub_df["train_no"].tolist()
+        from_stn = sub_df["from_station"].tolist()
+        to_stn = sub_df["to_station"].tolist()
+        travel_cls = sub_df["travel_class"].tolist()
+        quota = sub_df["quota"].tolist()
+        status_type = sub_df["status_type"].tolist()
+        fest_tag = sub_df["festival_tag"].tolist()
 
         route = [f"{f}_{t}" for f, t in zip(from_stn, to_stn)]
         train_class = [f"{tr}_{c}" for tr, c in zip(train_no, travel_cls)]
@@ -407,7 +446,7 @@ class RailConfirmationPredictor(BaseEstimator, ClassifierMixin):
             status_type,
             fest_tag,
         )
-        num_mat = uncertain_df[list(_NUMERIC_COLUMNS)].to_numpy(dtype=np.float64)
+        num_mat = sub_df[list(_NUMERIC_COLUMNS)].to_numpy(dtype=np.float64)
 
         n_te = len(high_card_cols)
         n_oe = len(low_card_cols)
@@ -428,7 +467,16 @@ class RailConfirmationPredictor(BaseEstimator, ClassifierMixin):
             fold_prob = np.asarray(calibrator.predict(raw_scores), dtype=np.float64)
             fold_sum += fold_prob
 
-        return fold_sum / len(compiled)
+        scored_probs = fold_sum / len(compiled)
+        if len(base_cache) > 65536:
+            base_cache.clear()
+        for key_t, prob_val in zip(missing_keys, scored_probs):
+            f_val = float(prob_val)
+            base_cache[key_t] = f_val
+            for target_idx in missing_targets[key_t]:
+                out_probs[target_idx] = f_val
+
+        return out_probs
 
     def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
         df = _canonicalize_dataframe(X)

@@ -16,8 +16,8 @@ class PredictionContext(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
     train_no: Annotated[str, Field(min_length=1, max_length=6, pattern=r"^\d+$")]
-    from_station: Annotated[str, Field(min_length=2, max_length=10)]
-    to_station: Annotated[str, Field(min_length=2, max_length=10)]
+    from_station: Annotated[str, Field(min_length=1, max_length=10)]
+    to_station: Annotated[str, Field(min_length=1, max_length=10)]
     travel_class: Annotated[str, Field(min_length=1, max_length=12)]
     quota: Annotated[str, Field(min_length=1, max_length=16)]
     journey_date: date
