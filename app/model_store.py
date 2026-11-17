@@ -12,9 +12,13 @@ os.environ.setdefault("MKL_NUM_THREADS", "1")
 
 import joblib
 import pandas as pd
+import warnings
+from sklearn.exceptions import InconsistentVersionWarning
 
 from app.config import MODEL_RELOAD_INTERVAL_SECONDS
 from app.features import FEATURE_COLUMNS
+
+warnings.filterwarnings("ignore", category=InconsistentVersionWarning)
 
 
 logger = logging.getLogger(__name__)

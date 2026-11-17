@@ -327,7 +327,7 @@ class RailConfirmationPredictor(BaseEstimator, ClassifierMixin):
         state.pop("_base_tree_cache_", None)
         return state
 
-    def _compile_fast_folds(self) -> list[tuple[Any, Any, Any, Any]] | None:
+    def _compile_fast_folds(self) -> list[tuple[Any, Any, Any, Any, Any, float, Any]] | None:
         fast_folds = getattr(self, "_fast_folds_", None)
         if fast_folds is not None:
             return fast_folds
@@ -339,7 +339,7 @@ class RailConfirmationPredictor(BaseEstimator, ClassifierMixin):
         if not calibrated_classifiers:
             return None
 
-        compiled: list[tuple[Any, Any, Any, Any]] = []
+        compiled: list[tuple[Any, Any, Any, Any, Any, float, Any]] = []
         try:
             for cal_clf in calibrated_classifiers:
                 pipe = cal_clf.estimator
@@ -348,8 +348,13 @@ class RailConfirmationPredictor(BaseEstimator, ClassifierMixin):
                 te = prep.named_transformers_["target_enc"]
                 oe = prep.named_transformers_["ordinal_cat"]
                 calibrator = cal_clf.calibrators[0]
-                if not hasattr(clf, "decision_function"):
-                    return None
+
+                inner_oe = clf._preprocessor.named_transformers_["encoder"]
+                known_cat_bitsets, f_idx_map = (
+                    clf._bin_mapper.make_known_categories_bitsets()
+                )
+                baseline = float(np.asarray(clf._baseline_prediction).ravel()[0])
+                predictors = [p[0] for p in clf._predictors]
 
                 te_maps = [
                     (
@@ -358,11 +363,31 @@ class RailConfirmationPredictor(BaseEstimator, ClassifierMixin):
                     )
                     for i in range(len(_ENGINEERED_HIGH_CARDINALITY))
                 ]
-                oe_maps = [
-                    {str(k): float(idx) for idx, k in enumerate(oe.categories_[i])}
-                    for i in range(len(_LOW_CARDINALITY))
-                ]
-                compiled.append((te_maps, oe_maps, clf, calibrator))
+                oe_maps = []
+                for i in range(len(_LOW_CARDINALITY)):
+                    inner_cats = {
+                        float(v): float(idx)
+                        for idx, v in enumerate(inner_oe.categories_[i])
+                    }
+                    oe_maps.append(
+                        {
+                            str(k): inner_cats[float(idx)]
+                            for idx, k in enumerate(oe.categories_[i])
+                            if float(idx) in inner_cats
+                        }
+                    )
+
+                compiled.append(
+                    (
+                        te_maps,
+                        oe_maps,
+                        predictors,
+                        known_cat_bitsets,
+                        f_idx_map,
+                        baseline,
+                        calibrator,
+                    )
+                )
         except Exception:
             return None
 
@@ -448,23 +473,49 @@ class RailConfirmationPredictor(BaseEstimator, ClassifierMixin):
         )
         num_mat = sub_df[list(_NUMERIC_COLUMNS)].to_numpy(dtype=np.float64)
 
-        n_te = len(high_card_cols)
         n_oe = len(low_card_cols)
+        n_te = len(high_card_cols)
         n_num = len(_NUMERIC_COLUMNS)
-        X_mat = np.empty((n, n_te + n_oe + n_num), dtype=np.float64)
-        X_mat[:, n_te + n_oe :] = num_mat
+        # HGB internal column order places categorical (oe) columns first, then numeric (te + num)
+        X_hgb = np.empty((n, n_oe + n_te + n_num), dtype=np.float64)
+        X_hgb[:, n_oe + n_te :] = num_mat
 
         fold_sum = np.zeros(n, dtype=np.float64)
-        for te_maps, oe_maps, clf, calibrator in compiled:
+        for (
+            te_maps,
+            oe_maps,
+            predictors,
+            known_cat_bitsets,
+            f_idx_map,
+            baseline,
+            calibrator,
+        ) in compiled:
+            for col_idx, (col_vals, lut) in enumerate(zip(low_card_cols, oe_maps)):
+                X_hgb[:, col_idx] = [lut.get(v, np.nan) for v in col_vals]
             for col_idx, (col_vals, (lut, default_val)) in enumerate(
                 zip(high_card_cols, te_maps)
             ):
-                X_mat[:, col_idx] = [lut.get(v, default_val) for v in col_vals]
-            for col_idx, (col_vals, lut) in enumerate(zip(low_card_cols, oe_maps)):
-                X_mat[:, n_te + col_idx] = [lut.get(v, -1.0) for v in col_vals]
+                X_hgb[:, n_oe + col_idx] = [lut.get(v, default_val) for v in col_vals]
 
-            raw_scores = clf.decision_function(X_mat)
-            fold_prob = np.asarray(calibrator.predict(raw_scores), dtype=np.float64)
+            raw_scores = np.full(n, baseline, dtype=np.float64)
+            for tree_pred in predictors:
+                raw_scores += tree_pred.predict(
+                    X_hgb, known_cat_bitsets, f_idx_map, 1
+                )
+
+            if hasattr(calibrator, "X_thresholds_") and hasattr(
+                calibrator, "y_thresholds_"
+            ):
+                clipped = np.clip(
+                    raw_scores, calibrator.X_min_, calibrator.X_max_
+                )
+                fold_prob = np.interp(
+                    clipped, calibrator.X_thresholds_, calibrator.y_thresholds_
+                )
+            else:
+                fold_prob = np.asarray(
+                    calibrator.predict(raw_scores), dtype=np.float64
+                )
             fold_sum += fold_prob
 
         scored_probs = fold_sum / len(compiled)
