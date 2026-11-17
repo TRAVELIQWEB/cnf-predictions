@@ -1,5 +1,6 @@
 import hmac
 import logging
+import time
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from typing import Annotated
@@ -236,8 +237,10 @@ def create_app(
         payload: BulkPredictionRequest,
         request: Request,
     ) -> BulkPredictionResponse:
+        started_at = time.perf_counter()
         model_store: ModelStore = request.app.state.model_store
         if not model_store.ready:
+            logger.warning("Bulk prediction failed: model not loaded")
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="No trained confirmation model is loaded",
@@ -257,6 +260,13 @@ def create_app(
             if active_items:
                 features = requests_to_features(active_items)
         except ValueError as error:
+            elapsed_ms = (time.perf_counter() - started_at) * 1000.0
+            logger.warning(
+                "Bulk prediction validation failed: items=%d elapsed_ms=%.2f error=%s",
+                len(payload.predictions),
+                elapsed_ms,
+                error,
+            )
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail=str(error),
@@ -284,6 +294,23 @@ def create_app(
                     prediction_generated_at=generated_at,
                 )
             )
+        elapsed_ms = (time.perf_counter() - started_at) * 1000.0
+        summary = [
+            {
+                "index": r.index,
+                "train_no": payload.predictions[r.index].train_no,
+                "status": payload.predictions[r.index].current_status,
+                "prediction": r.prediction,
+                "pct": r.prediction_percentage,
+            }
+            for r in results[:10]
+        ]
+        logger.info(
+            "Bulk prediction returned data: items=%d elapsed_ms=%.2f sample=%s",
+            len(results),
+            elapsed_ms,
+            summary,
+        )
         return BulkPredictionResponse(
             predictions=results,
             model_version=version,
