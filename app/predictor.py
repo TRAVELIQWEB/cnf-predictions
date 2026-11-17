@@ -317,7 +317,118 @@ class RailConfirmationPredictor(BaseEstimator, ClassifierMixin):
             cv=cv_arg,
         )
         self.calibrated_model_.fit(enriched_fit, fit_y)
+        self._compile_fast_folds()
         return self
+
+    def __getstate__(self) -> dict[str, Any]:
+        state = dict(self.__dict__)
+        state.pop("_fast_folds_", None)
+        return state
+
+    def _compile_fast_folds(self) -> list[tuple[Any, Any, Any, Any]] | None:
+        fast_folds = getattr(self, "_fast_folds_", None)
+        if fast_folds is not None:
+            return fast_folds
+
+        calibrated_model = getattr(self, "calibrated_model_", None)
+        calibrated_classifiers = getattr(
+            calibrated_model, "calibrated_classifiers_", None
+        )
+        if not calibrated_classifiers:
+            return None
+
+        compiled: list[tuple[Any, Any, Any, Any]] = []
+        try:
+            for cal_clf in calibrated_classifiers:
+                pipe = cal_clf.estimator
+                prep = pipe.named_steps["preprocessor"]
+                clf = pipe.named_steps["classifier"]
+                te = prep.named_transformers_["target_enc"]
+                oe = prep.named_transformers_["ordinal_cat"]
+                calibrator = cal_clf.calibrators[0]
+                if not hasattr(clf, "decision_function"):
+                    return None
+
+                te_maps = [
+                    (
+                        {str(k): float(v) for k, v in zip(te.categories_[i], te.encodings_[i])},
+                        float(te.target_mean_),
+                    )
+                    for i in range(len(_ENGINEERED_HIGH_CARDINALITY))
+                ]
+                oe_maps = [
+                    {str(k): float(idx) for idx, k in enumerate(oe.categories_[i])}
+                    for i in range(len(_LOW_CARDINALITY))
+                ]
+                compiled.append((te_maps, oe_maps, clf, calibrator))
+        except Exception:
+            return None
+
+        self._fast_folds_ = compiled
+        return compiled
+
+    def _predict_uncertain_fast(self, uncertain_df: pd.DataFrame) -> np.ndarray | None:
+        compiled = self._compile_fast_folds()
+        if not compiled:
+            return None
+
+        n = len(uncertain_df)
+        train_no = uncertain_df["train_no"].tolist()
+        from_stn = uncertain_df["from_station"].tolist()
+        to_stn = uncertain_df["to_station"].tolist()
+        travel_cls = uncertain_df["travel_class"].tolist()
+        quota = uncertain_df["quota"].tolist()
+        status_type = uncertain_df["status_type"].tolist()
+        fest_tag = uncertain_df["festival_tag"].tolist()
+
+        route = [f"{f}_{t}" for f, t in zip(from_stn, to_stn)]
+        train_class = [f"{tr}_{c}" for tr, c in zip(train_no, travel_cls)]
+        train_class_status = [f"{tc}_{st}" for tc, st in zip(train_class, status_type)]
+        route_class_status = [
+            f"{r}_{c}_{st}" for r, c, st in zip(route, travel_cls, status_type)
+        ]
+        dest_festival = [f"{t}_{ft}" for t, ft in zip(to_stn, fest_tag)]
+        origin_festival = [f"{f}_{ft}" for f, ft in zip(from_stn, fest_tag)]
+
+        high_card_cols = (
+            train_no,
+            from_stn,
+            to_stn,
+            route,
+            train_class,
+            train_class_status,
+            route_class_status,
+            dest_festival,
+            origin_festival,
+        )
+        low_card_cols = (
+            travel_cls,
+            quota,
+            status_type,
+            fest_tag,
+        )
+        num_mat = uncertain_df[list(_NUMERIC_COLUMNS)].to_numpy(dtype=np.float64)
+
+        n_te = len(high_card_cols)
+        n_oe = len(low_card_cols)
+        n_num = len(_NUMERIC_COLUMNS)
+        X_mat = np.empty((n, n_te + n_oe + n_num), dtype=np.float64)
+        X_mat[:, n_te + n_oe :] = num_mat
+
+        fold_sum = np.zeros(n, dtype=np.float64)
+        for te_maps, oe_maps, clf, calibrator in compiled:
+            for col_idx, (col_vals, (lut, default_val)) in enumerate(
+                zip(high_card_cols, te_maps)
+            ):
+                X_mat[:, col_idx] = [lut.get(v, default_val) for v in col_vals]
+            for col_idx, (col_vals, lut) in enumerate(zip(low_card_cols, oe_maps)):
+                X_mat[:, n_te + col_idx] = [lut.get(v, -1.0) for v in col_vals]
+
+            raw_scores = clf.decision_function(X_mat)
+            fold_prob = np.asarray(calibrator.predict(raw_scores), dtype=np.float64)
+            fold_sum += fold_prob
+
+        return fold_sum / len(compiled)
 
     def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
         df = _canonicalize_dataframe(X)
@@ -360,8 +471,12 @@ class RailConfirmationPredictor(BaseEstimator, ClassifierMixin):
             if not self.queue_position_learned_:
                 uncertain_df["status_number"] = 0
 
-            enriched_uncertain = _add_interaction_columns(uncertain_df)
-            uncertain_probs = self.calibrated_model_.predict_proba(enriched_uncertain)[:, 1]
+            fast_probs = self._predict_uncertain_fast(uncertain_df)
+            if fast_probs is not None:
+                uncertain_probs = fast_probs
+            else:
+                enriched_uncertain = _add_interaction_columns(uncertain_df)
+                uncertain_probs = self.calibrated_model_.predict_proba(enriched_uncertain)[:, 1]
 
             if not self.queue_position_learned_ and np.any(raw_queue_numbers > 0):
                 uncertain_probs = _apply_legacy_queue_decay(

@@ -226,6 +226,24 @@ def request_to_features(request: "PredictionRequest") -> pd.DataFrame:
     return _request_to_features(request, request.current_status)
 
 
+def requests_to_features(requests: list["PredictionRequest"]) -> pd.DataFrame:
+    rows = [
+        make_feature_row(
+            train_no=req.train_no,
+            from_station=req.from_station,
+            to_station=req.to_station,
+            travel_class=req.travel_class,
+            quota=req.quota,
+            current_status=req.current_status,
+            journey_date=req.journey_date,
+            observed_at=req.observed_at,
+            passenger_count=req.passenger_count,
+        )
+        for req in requests
+    ]
+    return pd.DataFrame(rows, columns=FEATURE_COLUMNS)
+
+
 def availability_request_to_features(
     request: "AvailabilityPredictionRequest",
 ) -> pd.DataFrame:

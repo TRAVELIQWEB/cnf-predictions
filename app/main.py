@@ -13,6 +13,7 @@ from app.converter import convert_prediction_fields, is_closed_booking_status
 from app.features import (
     availability_request_to_features,
     request_to_features,
+    requests_to_features,
 )
 from app.model_store import ModelStore
 from app.schemas import (
@@ -80,7 +81,7 @@ def create_app(
         return {"status": "alive"}
 
     @application.get("/health/ready", tags=["health"])
-    async def ready(request: Request) -> dict[str, str]:
+    def ready(request: Request) -> dict[str, str]:
         model_store: ModelStore = request.app.state.model_store
         if not model_store.ready:
             raise HTTPException(
@@ -100,7 +101,7 @@ def create_app(
         tags=["model"],
         dependencies=[Depends(require_api_key)],
     )
-    async def model_info(request: Request) -> ModelInfoResponse:
+    def model_info(request: Request) -> ModelInfoResponse:
         model_store: ModelStore = request.app.state.model_store
         metadata_fn = getattr(model_store, "metadata", None)
         if callable(metadata_fn):
@@ -116,7 +117,7 @@ def create_app(
         tags=["model"],
         dependencies=[Depends(require_api_key)],
     )
-    async def reload_model(request: Request) -> ModelReloadResponse:
+    def reload_model(request: Request) -> ModelReloadResponse:
         model_store: ModelStore = request.app.state.model_store
         reload_fn = getattr(model_store, "reload_if_needed", None)
         reloaded = bool(reload_fn(force=True)) if callable(reload_fn) else False
@@ -132,7 +133,7 @@ def create_app(
         tags=["prediction"],
         dependencies=[Depends(require_api_key)],
     )
-    async def predict(
+    def predict(
         payload: PredictionRequest,
         request: Request,
     ) -> PredictionResponse:
@@ -184,7 +185,7 @@ def create_app(
         ),
         dependencies=[Depends(require_api_key)],
     )
-    async def predict_availability(
+    def predict_availability(
         payload: AvailabilityPredictionRequest,
         request: Request,
     ) -> PredictionResponse:
@@ -231,7 +232,7 @@ def create_app(
         tags=["prediction"],
         dependencies=[Depends(require_api_key)],
     )
-    async def predict_bulk(
+    def predict_bulk(
         payload: BulkPredictionRequest,
         request: Request,
     ) -> BulkPredictionResponse:
@@ -242,7 +243,7 @@ def create_app(
                 detail="No trained confirmation model is loaded",
             )
 
-        feature_rows: list[pd.DataFrame] = []
+        active_items: list[PredictionRequest] = []
         active_indices: list[int] = []
         raw_probs: list[float] = [0.0] * len(payload.predictions)
 
@@ -251,16 +252,17 @@ def create_app(
                 if is_closed_booking_status(item.current_status):
                     _ensure_valid_observation_window(item.journey_date, item.observed_at)
                 else:
-                    feature_rows.append(request_to_features(item))
+                    active_items.append(item)
                     active_indices.append(index)
+            if active_items:
+                features = requests_to_features(active_items)
         except ValueError as error:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail=str(error),
             ) from error
 
-        if feature_rows:
-            features = pd.concat(feature_rows, ignore_index=True)
+        if active_items:
             scored_probs = _predict_probabilities(model_store, features)
             for idx, prob in zip(active_indices, scored_probs):
                 raw_probs[idx] = prob
