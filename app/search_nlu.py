@@ -287,12 +287,69 @@ def _token_features(
     return feats
 
 
+_FULL_ENGLISH_MONTHS: tuple[tuple[str, int], ...] = (
+    ("january", 1),
+    ("february", 2),
+    ("march", 3),
+    ("april", 4),
+    ("may", 5),
+    ("june", 6),
+    ("july", 7),
+    ("august", 8),
+    ("september", 9),
+    ("october", 10),
+    ("november", 11),
+    ("december", 12),
+)
+_DAY_NUM_RE = re.compile(r"^(\d{1,2})(?:st|nd|rd|th)?$", re.IGNORECASE)
+
+
+def _extract_day_number(tok: str) -> int | None:
+    m = _DAY_NUM_RE.fullmatch(tok)
+    if not m:
+        return None
+    val = int(m.group(1))
+    return val if 1 <= val <= 31 else None
+
+
+def _resolve_month_token(tok: str, *, allow_fuzzy: bool) -> int | None:
+    if tok in _MONTH_MAP:
+        return _MONTH_MAP[tok]
+    if not allow_fuzzy or len(tok) < 4:
+        return None
+    if _DEVANAGARI_RE.search(tok):
+        best_mon: int | None = None
+        best_sim = 0.0
+        for m_name, m_num in _MONTH_MAP.items():
+            if not _DEVANAGARI_RE.search(m_name):
+                continue
+            sim = SequenceMatcher(None, tok, m_name).ratio()
+            if sim > best_sim and sim >= 0.75:
+                best_sim = sim
+                best_mon = m_num
+        return best_mon
+    if not tok.isalpha():
+        return None
+    best_mon = None
+    best_sim = 0.0
+    for m_name, m_num in _FULL_ENGLISH_MONTHS:
+        if len(m_name) < 4:
+            continue
+        if abs(len(tok) - len(m_name)) > 3:
+            continue
+        sim = SequenceMatcher(None, tok, m_name).ratio()
+        if sim > best_sim and sim >= 0.72:
+            best_sim = sim
+            best_mon = m_num
+    return best_mon
+
+
 def extract_date_from_prompt(
     prompt: str,
     now_ist: datetime,
     base_date: date | None = None,
 ) -> tuple[str | None, bool]:
-    """Return (YYYY-MM-DD, explicitly_found) with typo & Hindi/Hinglish support."""
+    """Return (YYYY-MM-DD, explicitly_found) with typo & Hindi/Hinglish/Marathi support."""
     today = now_ist.date()
     base = base_date or today
     lower = normalize_text(prompt)
@@ -326,23 +383,26 @@ def extract_date_from_prompt(
             except ValueError:
                 pass
 
-    # 3. Day + Month ("20 dec", "25 december", "20 दिसंबर", "dec 20")
+    # 3. Day + Month ("20 dec", "12 feburay", "12th february", "20 दिसंबर", "dec 20")
     for idx, tok in enumerate(low_tokens):
-        if tok in _MONTH_MAP:
-            mon_i = _MONTH_MAP[tok]
-            day_i = None
-            if idx > 0 and low_tokens[idx - 1].isdigit():
-                day_i = int(low_tokens[idx - 1])
-            elif idx + 1 < len(low_tokens) and low_tokens[idx + 1].isdigit():
-                day_i = int(low_tokens[idx + 1])
-            if day_i and 1 <= day_i <= 31:
-                try:
-                    d = date(today.year, mon_i, day_i)
-                    if d < today:
-                        d = date(today.year + 1, mon_i, day_i)
-                    return d.isoformat(), True
-                except ValueError:
-                    pass
+        prev_day = _extract_day_number(low_tokens[idx - 1]) if idx > 0 else None
+        next_day = (
+            _extract_day_number(low_tokens[idx + 1])
+            if idx + 1 < len(low_tokens)
+            else None
+        )
+        day_i = prev_day or next_day
+        if day_i is None:
+            continue
+        mon_i = _resolve_month_token(tok, allow_fuzzy=True)
+        if mon_i is not None:
+            try:
+                d = date(today.year, mon_i, day_i)
+                if d < today:
+                    d = date(today.year + 1, mon_i, day_i)
+                return d.isoformat(), True
+            except ValueError:
+                pass
 
     # 4. Relative Hindi/Marathi/Hinglish/English words (including typos like towmrow, tommorow, tmrw)
     if "day after tomorrow" in lower or any(
