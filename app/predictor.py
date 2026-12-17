@@ -109,7 +109,7 @@ _LEGACY_MAX_BASE_PROB: dict[str, float] = {
 def _canonicalize_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     out = df[list(FEATURE_COLUMNS)].copy()
     for col in ("train_no", "from_station", "to_station", "travel_class", "festival_tag"):
-        out[col] = out[col].astype(str).str.strip().str.upper()
+        out[col] = [str(v).strip().upper() for v in out[col]]
 
     out["quota"] = [normalize_quota(str(v)) for v in out["quota"]]
     out["status_type"] = [
@@ -117,7 +117,8 @@ def _canonicalize_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         for st, q in zip(out["status_type"], out["quota"])
     ]
     for col in _NUMERIC_COLUMNS:
-        out[col] = pd.to_numeric(out[col], errors="raise").astype(int)
+        if not pd.api.types.is_integer_dtype(out[col].dtype):
+            out[col] = pd.to_numeric(out[col], errors="raise").astype(int)
     return out
 
 
@@ -317,7 +318,216 @@ class RailConfirmationPredictor(BaseEstimator, ClassifierMixin):
             cv=cv_arg,
         )
         self.calibrated_model_.fit(enriched_fit, fit_y)
+        self._compile_fast_folds()
         return self
+
+    def __getstate__(self) -> dict[str, Any]:
+        state = dict(self.__dict__)
+        state.pop("_fast_folds_", None)
+        state.pop("_base_tree_cache_", None)
+        return state
+
+    def _compile_fast_folds(self) -> list[tuple[Any, Any, Any, Any, Any, float, Any]] | None:
+        fast_folds = getattr(self, "_fast_folds_", None)
+        if fast_folds is not None:
+            return fast_folds
+
+        calibrated_model = getattr(self, "calibrated_model_", None)
+        calibrated_classifiers = getattr(
+            calibrated_model, "calibrated_classifiers_", None
+        )
+        if not calibrated_classifiers:
+            return None
+
+        compiled: list[tuple[Any, Any, Any, Any, Any, float, Any]] = []
+        try:
+            for cal_clf in calibrated_classifiers:
+                pipe = cal_clf.estimator
+                prep = pipe.named_steps["preprocessor"]
+                clf = pipe.named_steps["classifier"]
+                te = prep.named_transformers_["target_enc"]
+                oe = prep.named_transformers_["ordinal_cat"]
+                calibrator = cal_clf.calibrators[0]
+
+                inner_oe = clf._preprocessor.named_transformers_["encoder"]
+                known_cat_bitsets, f_idx_map = (
+                    clf._bin_mapper.make_known_categories_bitsets()
+                )
+                baseline = float(np.asarray(clf._baseline_prediction).ravel()[0])
+                predictors = [p[0] for p in clf._predictors]
+
+                te_maps = [
+                    (
+                        {str(k): float(v) for k, v in zip(te.categories_[i], te.encodings_[i])},
+                        float(te.target_mean_),
+                    )
+                    for i in range(len(_ENGINEERED_HIGH_CARDINALITY))
+                ]
+                oe_maps = []
+                for i in range(len(_LOW_CARDINALITY)):
+                    inner_cats = {
+                        float(v): float(idx)
+                        for idx, v in enumerate(inner_oe.categories_[i])
+                    }
+                    oe_maps.append(
+                        {
+                            str(k): inner_cats[float(idx)]
+                            for idx, k in enumerate(oe.categories_[i])
+                            if float(idx) in inner_cats
+                        }
+                    )
+
+                compiled.append(
+                    (
+                        te_maps,
+                        oe_maps,
+                        predictors,
+                        known_cat_bitsets,
+                        f_idx_map,
+                        baseline,
+                        calibrator,
+                    )
+                )
+        except Exception:
+            return None
+
+        self._fast_folds_ = compiled
+        self._base_tree_cache_ = {}
+        return compiled
+
+    def _predict_uncertain_fast(self, uncertain_df: pd.DataFrame) -> np.ndarray | None:
+        compiled = self._compile_fast_folds()
+        if not compiled:
+            return None
+
+        base_cache: dict[tuple[Any, ...], float] | None = getattr(
+            self, "_base_tree_cache_", None
+        )
+        if base_cache is None:
+            base_cache = {}
+            self._base_tree_cache_ = base_cache
+
+        row_tuples = list(uncertain_df.itertuples(index=False, name=None))
+        n_total = len(row_tuples)
+        out_probs = np.empty(n_total, dtype=np.float64)
+
+        missing_keys: list[tuple[Any, ...]] = []
+        missing_df_indices: list[int] = []
+        missing_targets: dict[tuple[Any, ...], list[int]] = {}
+
+        for idx, row_t in enumerate(row_tuples):
+            cached = base_cache.get(row_t)
+            if cached is not None:
+                out_probs[idx] = cached
+            else:
+                bucket = missing_targets.get(row_t)
+                if bucket is None:
+                    missing_targets[row_t] = [idx]
+                    missing_keys.append(row_t)
+                    missing_df_indices.append(idx)
+                else:
+                    bucket.append(idx)
+
+        if not missing_df_indices:
+            return out_probs
+
+        sub_df = (
+            uncertain_df
+            if len(missing_df_indices) == n_total
+            else uncertain_df.iloc[missing_df_indices]
+        )
+        n = len(sub_df)
+        train_no = sub_df["train_no"].tolist()
+        from_stn = sub_df["from_station"].tolist()
+        to_stn = sub_df["to_station"].tolist()
+        travel_cls = sub_df["travel_class"].tolist()
+        quota = sub_df["quota"].tolist()
+        status_type = sub_df["status_type"].tolist()
+        fest_tag = sub_df["festival_tag"].tolist()
+
+        route = [f"{f}_{t}" for f, t in zip(from_stn, to_stn)]
+        train_class = [f"{tr}_{c}" for tr, c in zip(train_no, travel_cls)]
+        train_class_status = [f"{tc}_{st}" for tc, st in zip(train_class, status_type)]
+        route_class_status = [
+            f"{r}_{c}_{st}" for r, c, st in zip(route, travel_cls, status_type)
+        ]
+        dest_festival = [f"{t}_{ft}" for t, ft in zip(to_stn, fest_tag)]
+        origin_festival = [f"{f}_{ft}" for f, ft in zip(from_stn, fest_tag)]
+
+        high_card_cols = (
+            train_no,
+            from_stn,
+            to_stn,
+            route,
+            train_class,
+            train_class_status,
+            route_class_status,
+            dest_festival,
+            origin_festival,
+        )
+        low_card_cols = (
+            travel_cls,
+            quota,
+            status_type,
+            fest_tag,
+        )
+        num_mat = sub_df[list(_NUMERIC_COLUMNS)].to_numpy(dtype=np.float64)
+
+        n_oe = len(low_card_cols)
+        n_te = len(high_card_cols)
+        n_num = len(_NUMERIC_COLUMNS)
+        # HGB internal column order places categorical (oe) columns first, then numeric (te + num)
+        X_hgb = np.empty((n, n_oe + n_te + n_num), dtype=np.float64)
+        X_hgb[:, n_oe + n_te :] = num_mat
+
+        fold_sum = np.zeros(n, dtype=np.float64)
+        for (
+            te_maps,
+            oe_maps,
+            predictors,
+            known_cat_bitsets,
+            f_idx_map,
+            baseline,
+            calibrator,
+        ) in compiled:
+            for col_idx, (col_vals, lut) in enumerate(zip(low_card_cols, oe_maps)):
+                X_hgb[:, col_idx] = [lut.get(v, np.nan) for v in col_vals]
+            for col_idx, (col_vals, (lut, default_val)) in enumerate(
+                zip(high_card_cols, te_maps)
+            ):
+                X_hgb[:, n_oe + col_idx] = [lut.get(v, default_val) for v in col_vals]
+
+            raw_scores = np.full(n, baseline, dtype=np.float64)
+            for tree_pred in predictors:
+                raw_scores += tree_pred.predict(
+                    X_hgb, known_cat_bitsets, f_idx_map, 1
+                )
+
+            if hasattr(calibrator, "X_thresholds_") and hasattr(
+                calibrator, "y_thresholds_"
+            ):
+                clipped = np.clip(
+                    raw_scores, calibrator.X_min_, calibrator.X_max_
+                )
+                fold_prob = np.interp(
+                    clipped, calibrator.X_thresholds_, calibrator.y_thresholds_
+                )
+            else:
+                fold_prob = np.asarray(
+                    calibrator.predict(raw_scores), dtype=np.float64
+                )
+            fold_sum += fold_prob
+
+        scored_probs = fold_sum / len(compiled)
+        if len(base_cache) > 65536:
+            base_cache.clear()
+        for key_t, prob_val in zip(missing_keys, scored_probs):
+            f_val = float(prob_val)
+            base_cache[key_t] = f_val
+            for target_idx in missing_targets[key_t]:
+                out_probs[target_idx] = f_val
+
+        return out_probs
 
     def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
         df = _canonicalize_dataframe(X)
@@ -360,8 +570,12 @@ class RailConfirmationPredictor(BaseEstimator, ClassifierMixin):
             if not self.queue_position_learned_:
                 uncertain_df["status_number"] = 0
 
-            enriched_uncertain = _add_interaction_columns(uncertain_df)
-            uncertain_probs = self.calibrated_model_.predict_proba(enriched_uncertain)[:, 1]
+            fast_probs = self._predict_uncertain_fast(uncertain_df)
+            if fast_probs is not None:
+                uncertain_probs = fast_probs
+            else:
+                enriched_uncertain = _add_interaction_columns(uncertain_df)
+                uncertain_probs = self.calibrated_model_.predict_proba(enriched_uncertain)[:, 1]
 
             if not self.queue_position_learned_ and np.any(raw_queue_numbers > 0):
                 uncertain_probs = _apply_legacy_queue_decay(

@@ -1,16 +1,28 @@
+from collections import OrderedDict
 import logging
+import os
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+
 import joblib
+import pandas as pd
+import warnings
+from sklearn.exceptions import InconsistentVersionWarning
 
 from app.config import MODEL_RELOAD_INTERVAL_SECONDS
 from app.features import FEATURE_COLUMNS
 
+warnings.filterwarnings("ignore", category=InconsistentVersionWarning)
+
 
 logger = logging.getLogger(__name__)
+_MAX_PREDICTION_CACHE_SIZE = 65536
 
 
 class ModelStore:
@@ -27,6 +39,8 @@ class ModelStore:
         self._loaded_size: int | None = None
         self._last_check_at: float = 0.0
         self._lock = threading.RLock()
+        self._cache_lock = threading.Lock()
+        self._prediction_cache: OrderedDict[tuple[Any, ...], float] = OrderedDict()
 
     @property
     def ready(self) -> bool:
@@ -52,6 +66,9 @@ class ModelStore:
         model = bundle.get("model")
         if not callable(getattr(model, "predict_proba", None)):
             raise RuntimeError("Model artifact does not provide predict_proba")
+        compile_fn = getattr(model, "_compile_fast_folds", None)
+        if callable(compile_fn):
+            compile_fn()
         return bundle
 
     def load(self) -> None:
@@ -62,10 +79,15 @@ class ModelStore:
                 return
 
             stat_result = self.model_path.stat()
-            bundle = self._validate_bundle(joblib.load(self.model_path))
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", category=InconsistentVersionWarning)
+                raw_bundle = joblib.load(self.model_path)
+            bundle = self._validate_bundle(raw_bundle)
             self._bundle = bundle
             self._loaded_mtime_ns = stat_result.st_mtime_ns
             self._loaded_size = stat_result.st_size
+            with self._cache_lock:
+                self._prediction_cache.clear()
             logger.info("Loaded confirmation model version %s", bundle["model_version"])
 
     def reload_if_needed(self, *, force: bool = False) -> bool:
@@ -104,7 +126,10 @@ class ModelStore:
                 return False
 
             try:
-                bundle = self._validate_bundle(joblib.load(self.model_path))
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", category=InconsistentVersionWarning)
+                    raw_bundle = joblib.load(self.model_path)
+                bundle = self._validate_bundle(raw_bundle)
             except Exception:
                 if self._bundle is not None:
                     logger.exception(
@@ -124,6 +149,8 @@ class ModelStore:
             self._bundle = bundle
             self._loaded_mtime_ns = stat_result.st_mtime_ns
             self._loaded_size = stat_result.st_size
+            with self._cache_lock:
+                self._prediction_cache.clear()
             if changed:
                 logger.info(
                     "Hot-reloaded confirmation model version %s",
@@ -163,8 +190,56 @@ class ModelStore:
         classes = list(model.classes_)
         if 1 not in classes:
             raise RuntimeError("Model artifact does not contain the positive class")
+        positive_class_index = classes.index(1)
+
+        if isinstance(features, pd.DataFrame) and list(features.columns) == list(
+            FEATURE_COLUMNS
+        ):
+            version_key = bundle.get("model_version", "")
+            row_tuples = list(features.itertuples(index=False, name=None))
+            n_rows = len(row_tuples)
+            if n_rows == 0:
+                return []
+
+            results: list[float | None] = [None] * n_rows
+            missing_key_to_indices: dict[tuple[Any, ...], list[int]] = {}
+            missing_first_df_indices: list[int] = []
+            missing_keys: list[tuple[Any, ...]] = []
+
+            with self._cache_lock:
+                for idx, row_tuple in enumerate(row_tuples):
+                    cache_key = (version_key, row_tuple)
+                    cached_prob = self._prediction_cache.get(cache_key)
+                    if cached_prob is not None:
+                        self._prediction_cache.move_to_end(cache_key)
+                        results[idx] = cached_prob
+                    else:
+                        bucket = missing_key_to_indices.get(cache_key)
+                        if bucket is None:
+                            missing_key_to_indices[cache_key] = [idx]
+                            missing_first_df_indices.append(idx)
+                            missing_keys.append(cache_key)
+                        else:
+                            bucket.append(idx)
+
+            if missing_first_df_indices:
+                sub_df = features.iloc[missing_first_df_indices].reset_index(drop=True)
+                sub_probs = model.predict_proba(sub_df)
+                if len(sub_probs) != len(missing_first_df_indices):
+                    raise RuntimeError("Model returned a mismatched number of predictions")
+                scored = [float(row[positive_class_index]) for row in sub_probs]
+
+                with self._cache_lock:
+                    for cache_key, prob_val in zip(missing_keys, scored):
+                        self._prediction_cache[cache_key] = prob_val
+                        for target_idx in missing_key_to_indices[cache_key]:
+                            results[target_idx] = prob_val
+                    while len(self._prediction_cache) > _MAX_PREDICTION_CACHE_SIZE:
+                        self._prediction_cache.popitem(last=False)
+
+            return [float(val) for val in results]  # type: ignore[arg-type]
+
         probabilities = model.predict_proba(features)
         if len(probabilities) != len(features):
             raise RuntimeError("Model returned a mismatched number of predictions")
-        positive_class_index = classes.index(1)
         return [float(row[positive_class_index]) for row in probabilities]
