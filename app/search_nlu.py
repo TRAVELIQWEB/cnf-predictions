@@ -111,8 +111,14 @@ _TOKEN_RE = re.compile(r"->|→|[A-Za-z0-9\u0900-\u097F]+(?:[-/][A-Za-z0-9\u0900
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _MOBILE_RE = re.compile(r"(?:\+91[\s-]?|0)?\b([6-9]\d{9})\b")
 _PASSENGER_RE = re.compile(
-    r"\b([A-Za-z]{2,20}(?:\s+[A-Za-z]{2,20})?)\s+(\d{1,2})\s*(?:yrs?|yr|y)?\s*(m|f|t|male|female|transgender)\b(?:\s*(lb|mb|ub|sl|su|ws|nc|lower|middle|upper|side\s*lower|side\s*upper|window))?",
+    r"\b([A-Za-z]{2,20}(?:[ \t]+[A-Za-z]{2,20}){0,2})[ \t]*[,/\-]?[ \t]*(\d{1,2})[ \t]*(?:yrs?|yr|y)?[ \t]*[,/\-]?[ \t]*(m|f|t|male|female|transgender)\b(?:[ \t]*[,/\-]?[ \t]*(side[ \t]*lower|side[ \t]*upper|lower|middle|upper|window|lb|mb|ub|sl|su|ws|nc)\b)?",
     re.IGNORECASE,
+)
+_NAME_PREFIX_STRIP = frozenset(
+    {
+        "for", "and", "or", "with", "name", "pax", "passenger", "passengers",
+        "mr", "mrs", "ms", "miss", "shri", "smt", "ke", "liye", "aur", "ya",
+    }
 )
 
 _BERTH_MAP: dict[str, str] = {
@@ -386,17 +392,25 @@ def extract_classes_from_prompt(prompt: str) -> list[str]:
     return list(dict.fromkeys(classes))
 
 
-def extract_passengers_and_contact(prompt: str) -> tuple[list[dict[str, Any]], str | None, str | None]:
+def extract_passengers_and_contact(
+    prompt: str,
+) -> tuple[list[dict[str, Any]], str | None, str | None, str]:
     email_m = _EMAIL_RE.search(prompt)
     mobile_m = _MOBILE_RE.search(prompt)
     email = email_m.group(0).strip() if email_m else None
     mobile = mobile_m.group(1) if mobile_m else None
 
     passengers: list[dict[str, Any]] = []
+    matched_spans: list[tuple[int, int]] = []
     for m in _PASSENGER_RE.finditer(prompt):
-        raw_name = m.group(1).strip()
-        # Avoid matching city/rail words as passenger names
-        if all(w.lower() in _STOP_WORDS for w in raw_name.split()):
+        orig_name = m.group(1)
+        words = orig_name.strip().split()
+        while words and (words[0].lower() in _NAME_PREFIX_STRIP or words[0].lower() in _STOP_WORDS):
+            words.pop(0)
+        if not words:
+            continue
+        raw_name = " ".join(words)
+        if all(w.lower() in _STOP_WORDS for w in words):
             continue
         age = int(m.group(2))
         if not (1 <= age <= 120):
@@ -413,9 +427,27 @@ def extract_passengers_and_contact(prompt: str) -> tuple[list[dict[str, Any]], s
                 "berthPreference": berth,
             }
         )
+        # Start span at the actual passenger name (not stripped leading class/preposition words like "CC for ")
+        name_offset = orig_name.find(words[0])
+        clean_start = m.start(1) + max(0, name_offset)
+        matched_spans.append((clean_start, m.end()))
         if len(passengers) >= 6:
             break
-    return passengers, mobile, email
+
+    # Remove matched passenger spans so berth codes like "SL" (Side Lower) don't pollute class extraction
+    if matched_spans:
+        pieces: list[str] = []
+        cursor = 0
+        for s_idx, e_idx in matched_spans:
+            pieces.append(prompt[cursor:s_idx])
+            pieces.append(" ")
+            cursor = e_idx
+        pieces.append(prompt[cursor:])
+        prompt_without_pax = "".join(pieces)
+    else:
+        prompt_without_pax = prompt
+
+    return passengers, mobile, email, prompt_without_pax
 
 
 def _build_shared_text_vectorizer() -> FeatureUnion:
@@ -695,8 +727,13 @@ class RailSearchNLUModel:
         if journey_date < today_iso:
             journey_date = today_iso
 
+        # Extract passengers & contact PII first so berth codes like SL (Side Lower) don't pollute class extraction
+        passengers, customer_mobile, customer_email, prompt_without_pax = (
+            extract_passengers_and_contact(trimmed)
+        )
+
         # 3. Classes
-        classes = extract_classes_from_prompt(trimmed)
+        classes = extract_classes_from_prompt(prompt_without_pax)
         if not classes:
             if previous_context and previous_context.get("travelClasses") and not from_query and not to_query:
                 classes = [str(c).upper() for c in previous_context["travelClasses"] if str(c).upper() in VALID_CLASSES]
@@ -776,9 +813,6 @@ class RailSearchNLUModel:
         train_no_m = re.search(r"\b(\d{5})\b", trimmed)
         train_number = train_no_m.group(1) if train_no_m else None
         train_name_hint = next((h for h in _TRAIN_HINTS if h in norm_prompt), None)
-
-        # Passengers & contact PII
-        passengers, customer_mobile, customer_email = extract_passengers_and_contact(trimmed)
 
         # 5. Geo Nearby Stations & Corridor Connecting Hubs
         nearby_from: list[dict[str, Any]] = []
