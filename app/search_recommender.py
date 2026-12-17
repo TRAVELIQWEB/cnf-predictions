@@ -3,10 +3,11 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from typing import Any
 
-from app.converter import is_closed_booking_status
-from app.features import make_feature_row, FEATURE_COLUMNS
-from app.model_store import ModelStore
 import pandas as pd
+
+from app.converter import convert_prediction_fields, is_closed_booking_status
+from app.features import FEATURE_COLUMNS, make_feature_row
+from app.model_store import ModelStore
 
 
 def _parse_hhmm_minutes(time_str: str | None) -> int | None:
@@ -54,9 +55,20 @@ def _status_category(raw_status: str | None) -> str:
     if not s:
         return "NO_DATA"
     active = s.split("/")[-1].strip() if "/" in s else s
-    if is_closed_booking_status(active) or "DEPARTED" in active or "CANCELLED" in active or "CHART PREPARED" in active:
+    if (
+        is_closed_booking_status(active)
+        or "DEPARTED" in active
+        or "CANCELLED" in active
+        or "CHART PREPARED" in active
+    ):
         return "REGRET"
-    if "AVAILABLE" in active or "CURR_AVBL" in active or "AVL" in active or active == "CNF" or active == "CONFIRMED":
+    if (
+        "AVAILABLE" in active
+        or "CURR_AVBL" in active
+        or "AVL" in active
+        or active == "CNF"
+        or active == "CONFIRMED"
+    ):
         return "AVAILABLE"
     if "RAC" in active:
         return "RAC"
@@ -73,7 +85,7 @@ def _score_train_candidates(
     passenger_count: int,
     model_store: ModelStore | None,
 ) -> list[dict[str, Any]]:
-    """Attach confirmation_probability and status_category to each candidate train-class snapshot."""
+    """Attach confirmationProbability, confirmationPercentage, predictionLabel, and statusCategory."""
     now_utc = datetime.now(timezone.utc)
     feature_rows: list[dict[str, object]] = []
     feature_indices: list[int] = []
@@ -87,10 +99,12 @@ def _score_train_candidates(
             "statusCategory": cat,
             "confirmationProbability": 0.0,
             "confirmationPercentage": 0,
+            "predictionLabel": None,
         }
         if cat == "AVAILABLE":
             entry["confirmationProbability"] = 0.999
             entry["confirmationPercentage"] = 100
+            entry["predictionLabel"] = "Available"
         elif cat in {"RAC", "WL"} and model_store is not None and model_store.ready:
             try:
                 row = make_feature_row(
@@ -107,17 +121,22 @@ def _score_train_candidates(
                 feature_rows.append(row)
                 feature_indices.append(idx)
             except ValueError:
-                entry["confirmationProbability"] = 0.55 if cat == "RAC" else 0.25
-                entry["confirmationPercentage"] = int(round(entry["confirmationProbability"] * 100))
+                p = 0.55 if cat == "RAC" else 0.25
+                entry["confirmationProbability"] = p
+                entry["confirmationPercentage"] = int(round(p * 100))
+                entry["predictionLabel"] = f"{int(round(p * 100))}% Chance" if p >= 0.30 else "Low Chance"
         elif cat == "RAC":
             entry["confirmationProbability"] = 0.78
             entry["confirmationPercentage"] = 78
+            entry["predictionLabel"] = "78% Chance"
         elif cat == "WL":
             entry["confirmationProbability"] = 0.30
             entry["confirmationPercentage"] = 30
+            entry["predictionLabel"] = "30% Chance"
         elif cat == "NO_DATA":
-            entry["confirmationProbability"] = 0.40
-            entry["confirmationPercentage"] = 40
+            entry["confirmationProbability"] = 0.0
+            entry["confirmationPercentage"] = 0
+            entry["predictionLabel"] = None
         scored.append(entry)
 
     if feature_rows and model_store is not None and model_store.ready:
@@ -125,8 +144,14 @@ def _score_train_candidates(
         probs = model_store.predict_probabilities(df)
         for idx, prob in zip(feature_indices, probs):
             p = round(max(0.0, min(1.0, float(prob))), 4)
+            conv = convert_prediction_fields(
+                p,
+                raw_status=str(scored[idx].get("status") or ""),
+                passenger_count=passenger_count,
+            )
             scored[idx]["confirmationProbability"] = p
-            scored[idx]["confirmationPercentage"] = int(round(p * 100))
+            scored[idx]["confirmationPercentage"] = int(conv["prediction_percentage"])
+            scored[idx]["predictionLabel"] = str(conv["prediction"])
 
     return scored
 
@@ -146,9 +171,10 @@ def build_smart_recommendations(
     model_store: ModelStore | None,
     min_transfer_minutes: int = 45,
     max_transfer_minutes: int = 360,
-    max_recommendations: int = 5,
+    max_recommendations: int = 6,
 ) -> dict[str, Any]:
-    """Score live direct, nearby-station, and 1-stop connecting train options and generate actionable advice."""
+    """Score direct, nearby-station, and 1-stop connecting train options (including schedule-verified
+    NO_DATA options so users can 1-click Check Live Seat even when cache is cold)."""
     direct_scored = _score_train_candidates(
         direct_candidates,
         journey_date=journey_date,
@@ -178,9 +204,24 @@ def build_smart_recommendations(
         model_store=model_store,
     )
 
-    # Best direct probability for comparison
+    # Compact per-(train, class) confirmation score list for direct trains
+    direct_scores: list[dict[str, Any]] = [
+        {
+            "trainNumber": str(d["trainNumber"]),
+            "fromStation": str(d["fromStation"]),
+            "toStation": str(d["toStation"]),
+            "travelClass": str(d["travelClass"]),
+            "statusCategory": d["statusCategory"],
+            "confirmationProbability": d["confirmationProbability"],
+            "confirmationPercentage": d["confirmationPercentage"],
+            "predictionLabel": d["predictionLabel"],
+        }
+        for d in direct_scored
+        if d["statusCategory"] in {"AVAILABLE", "RAC", "WL"}
+    ]
+
     best_direct = max(
-        direct_scored,
+        (d for d in direct_scored if d["statusCategory"] != "NO_DATA"),
         key=lambda x: (
             1 if x["statusCategory"] == "AVAILABLE" else 0,
             x["confirmationProbability"],
@@ -189,11 +230,13 @@ def build_smart_recommendations(
     )
     best_direct_prob = best_direct["confirmationProbability"] if best_direct else 0.0
 
-    # 1. Rank Nearby Station Options
-    nearby_recs: list[dict[str, Any]] = []
+    # 1. Rank Nearby Station Options (Tier 1: live/cached AVAILABLE/RAC/WL; Tier 2: schedule-verified NO_DATA)
+    nearby_verified: list[dict[str, Any]] = []
+    nearby_unchecked: list[dict[str, Any]] = []
     seen_nearby: set[tuple[str, str, str, str]] = set()
     for item in nearby_scored:
-        if item["statusCategory"] in {"REGRET", "NO_DATA"}:
+        cat = item["statusCategory"]
+        if cat == "REGRET":
             continue
         key = (
             str(item["trainNumber"]),
@@ -207,35 +250,49 @@ def build_smart_recommendations(
 
         prob = float(item["confirmationProbability"])
         dist_km = float(item.get("distanceKm") or 0.0)
-        # Only recommend if available or meaningfully better than direct
-        if item["statusCategory"] != "AVAILABLE" and prob < max(0.50, best_direct_prob + 0.08):
-            continue
+        dur_mins = _parse_duration_minutes(item.get("duration")) or 999
 
-        score = (100.0 if item["statusCategory"] == "AVAILABLE" else prob * 85.0) - 0.25 * dist_km
-        nearby_recs.append(
-            {
-                "type": "NEARBY_STATION",
-                "score": round(score, 2),
-                "confirmationProbability": prob,
-                "confirmationPercentage": int(round(prob * 100)),
-                "statusCategory": item["statusCategory"],
-                "distanceKm": round(dist_km, 1),
-                "nearbySide": item.get("nearbySide") or "FROM",
-                "trainNumber": str(item["trainNumber"]),
-                "trainName": str(item.get("trainName") or ""),
-                "fromStation": str(item["fromStation"]),
-                "toStation": str(item["toStation"]),
-                "travelClass": str(item["travelClass"]),
-                "status": item.get("status"),
-                "departureTime": item.get("departureTime"),
-                "arrivalTime": item.get("arrivalTime"),
-                "duration": item.get("duration"),
-                "fare": item.get("fare"),
-            }
-        )
-    nearby_recs.sort(key=lambda r: r["score"], reverse=True)
+        record = {
+            "type": "NEARBY_STATION",
+            "confirmationProbability": prob,
+            "confirmationPercentage": int(item["confirmationPercentage"]),
+            "predictionLabel": item["predictionLabel"],
+            "statusCategory": cat,
+            "needsLiveCheck": cat == "NO_DATA",
+            "distanceKm": round(dist_km, 1),
+            "nearbySide": item.get("nearbySide") or "FROM",
+            "trainNumber": str(item["trainNumber"]),
+            "trainName": str(item.get("trainName") or ""),
+            "fromStation": str(item["fromStation"]),
+            "toStation": str(item["toStation"]),
+            "travelClass": str(item["travelClass"]),
+            "status": item.get("status"),
+            "departureTime": item.get("departureTime"),
+            "arrivalTime": item.get("arrivalTime"),
+            "duration": item.get("duration"),
+            "fare": item.get("fare"),
+        }
 
-    # 2. Build Valid 1-Stop Connecting Train Combinations (grouped by intermediate hub)
+        if cat == "NO_DATA":
+            # Rank schedule-verified nearby trains by proximity + faster duration
+            record["score"] = round(42.0 - 0.35 * dist_km - 0.015 * min(dur_mins, 1800), 2)
+            nearby_unchecked.append(record)
+        else:
+            if cat == "AVAILABLE":
+                score = 100.0 - 0.25 * dist_km
+            elif prob >= max(0.35, best_direct_prob + 0.05):
+                score = prob * 85.0 - 0.25 * dist_km
+            else:
+                # Keep lower-chance verified options behind better ones rather than dropping completely
+                score = prob * 50.0 - 0.30 * dist_km
+            record["score"] = round(score, 2)
+            nearby_verified.append(record)
+
+    nearby_verified.sort(key=lambda r: r["score"], reverse=True)
+    nearby_unchecked.sort(key=lambda r: r["score"], reverse=True)
+    nearby_recs = (nearby_verified + nearby_unchecked)[:max_recommendations]
+
+    # 2. Build Valid 1-Stop Connecting Train Combinations (including schedule-verified NO_DATA legs!)
     leg2_by_hub: dict[str, list[dict[str, Any]]] = {}
     for l2 in leg2_scored:
         if l2["statusCategory"] == "REGRET":
@@ -243,7 +300,8 @@ def build_smart_recommendations(
         hub = str(l2["fromStation"]).strip().upper()
         leg2_by_hub.setdefault(hub, []).append(l2)
 
-    connecting_recs: list[dict[str, Any]] = []
+    conn_verified: list[dict[str, Any]] = []
+    conn_unchecked: list[dict[str, Any]] = []
     seen_conn: set[tuple[str, str, str, str, str]] = set()
     for l1 in leg1_scored:
         if l1["statusCategory"] == "REGRET":
@@ -261,13 +319,12 @@ def build_smart_recommendations(
             l2_dep = _parse_hhmm_minutes(l2.get("departureTime"))
             l2_dur = _parse_duration_minutes(l2.get("duration")) or 0
 
-            # Compute transfer wait time (handling overnight arrival -> next-morning departure)
             if l1_arr is not None and l2_dep is not None:
                 wait_mins = (l2_dep - l1_arr) % 1440
                 if wait_mins < min_transfer_minutes or wait_mins > max_transfer_minutes:
                     continue
             else:
-                wait_mins = 90  # Unknown schedule time fallback
+                wait_mins = 90
 
             key = (
                 hub,
@@ -280,16 +337,26 @@ def build_smart_recommendations(
                 continue
             seen_conn.add(key)
 
-            p1 = float(l1["confirmationProbability"])
-            p2 = float(l2["confirmationProbability"])
-            combined_prob = round(p1 * p2, 4)
+            l1_has_status = l1["statusCategory"] != "NO_DATA"
+            l2_has_status = l2["statusCategory"] != "NO_DATA"
             both_available = (
-                l1["statusCategory"] == "AVAILABLE" and l2["statusCategory"] == "AVAILABLE"
+                l1["statusCategory"] == "AVAILABLE"
+                and l2["statusCategory"] == "AVAILABLE"
             )
-            if not both_available and combined_prob < max(0.45, best_direct_prob + 0.05):
-                continue
+            needs_live = not (l1_has_status and l2_has_status)
 
-            total_dur_mins = l1_dur + wait_mins + l2_dur if (l1_dur and l2_dur) else None
+            if l1_has_status and l2_has_status:
+                combined_prob = round(
+                    float(l1["confirmationProbability"])
+                    * float(l2["confirmationProbability"]),
+                    4,
+                )
+            else:
+                combined_prob = 0.0
+
+            total_dur_mins = (
+                l1_dur + wait_mins + l2_dur if (l1_dur and l2_dur) else None
+            )
             total_fare: float | None = None
             try:
                 f1 = float(l1["fare"]) if l1.get("fare") not in (None, "") else None
@@ -299,71 +366,100 @@ def build_smart_recommendations(
             except (TypeError, ValueError):
                 total_fare = None
 
-            score = (
-                (96.0 if both_available else combined_prob * 82.0)
-                - 0.04 * wait_mins
-            )
-            connecting_recs.append(
-                {
-                    "type": "CONNECTING_TRAIN",
-                    "score": round(score, 2),
-                    "hubStation": hub,
-                    "hubStationName": l1.get("hubStationName") or hub,
-                    "bothAvailable": both_available,
-                    "confirmationProbability": combined_prob,
-                    "confirmationPercentage": int(round(combined_prob * 100)),
-                    "transferWaitMinutes": wait_mins,
-                    "transferWaitText": _format_minutes_hm(wait_mins),
-                    "totalDurationMinutes": total_dur_mins,
-                    "totalDurationText": _format_minutes_hm(total_dur_mins) if total_dur_mins else None,
-                    "totalFare": total_fare,
-                    "leg1": {
-                        "trainNumber": str(l1["trainNumber"]),
-                        "trainName": str(l1.get("trainName") or ""),
-                        "fromStation": str(l1["fromStation"]),
-                        "toStation": hub,
-                        "travelClass": str(l1["travelClass"]),
-                        "status": l1.get("status"),
-                        "statusCategory": l1["statusCategory"],
-                        "confirmationPercentage": l1["confirmationPercentage"],
-                        "departureTime": l1.get("departureTime"),
-                        "arrivalTime": l1.get("arrivalTime"),
-                        "duration": l1.get("duration"),
-                        "fare": l1.get("fare"),
-                    },
-                    "leg2": {
-                        "trainNumber": str(l2["trainNumber"]),
-                        "trainName": str(l2.get("trainName") or ""),
-                        "fromStation": hub,
-                        "toStation": str(l2["toStation"]),
-                        "travelClass": str(l2["travelClass"]),
-                        "status": l2.get("status"),
-                        "statusCategory": l2["statusCategory"],
-                        "confirmationPercentage": l2["confirmationPercentage"],
-                        "departureTime": l2.get("departureTime"),
-                        "arrivalTime": l2.get("arrivalTime"),
-                        "duration": l2.get("duration"),
-                        "fare": l2.get("fare"),
-                    },
-                }
-            )
-    connecting_recs.sort(key=lambda r: r["score"], reverse=True)
+            conn_item = {
+                "type": "CONNECTING_TRAIN",
+                "hubStation": hub,
+                "hubStationName": l1.get("hubStationName") or hub,
+                "bothAvailable": both_available,
+                "needsLiveCheck": needs_live,
+                "confirmationProbability": combined_prob,
+                "confirmationPercentage": int(round(combined_prob * 100)),
+                "transferWaitMinutes": wait_mins,
+                "transferWaitText": _format_minutes_hm(wait_mins),
+                "totalDurationMinutes": total_dur_mins,
+                "totalDurationText": _format_minutes_hm(total_dur_mins)
+                if total_dur_mins
+                else None,
+                "totalFare": total_fare,
+                "leg1": {
+                    "trainNumber": str(l1["trainNumber"]),
+                    "trainName": str(l1.get("trainName") or ""),
+                    "fromStation": str(l1["fromStation"]),
+                    "toStation": hub,
+                    "travelClass": str(l1["travelClass"]),
+                    "status": l1.get("status"),
+                    "statusCategory": l1["statusCategory"],
+                    "confirmationPercentage": l1["confirmationPercentage"],
+                    "departureTime": l1.get("departureTime"),
+                    "arrivalTime": l1.get("arrivalTime"),
+                    "duration": l1.get("duration"),
+                    "fare": l1.get("fare"),
+                },
+                "leg2": {
+                    "trainNumber": str(l2["trainNumber"]),
+                    "trainName": str(l2.get("trainName") or ""),
+                    "fromStation": hub,
+                    "toStation": str(l2["toStation"]),
+                    "travelClass": str(l2["travelClass"]),
+                    "status": l2.get("status"),
+                    "statusCategory": l2["statusCategory"],
+                    "confirmationPercentage": l2["confirmationPercentage"],
+                    "departureTime": l2.get("departureTime"),
+                    "arrivalTime": l2.get("arrivalTime"),
+                    "duration": l2.get("duration"),
+                    "fare": l2.get("fare"),
+                },
+            }
 
-    # Combine top nearby + connecting recommendations
+            if not needs_live:
+                conn_item["score"] = round(
+                    (96.0 if both_available else combined_prob * 82.0)
+                    - 0.04 * wait_mins,
+                    2,
+                )
+                conn_verified.append(conn_item)
+            else:
+                # Prefer shorter total duration + comfortable ~90m layover + any 1 leg already AVAILABLE
+                leg_bonus = (
+                    15.0
+                    if (
+                        l1["statusCategory"] == "AVAILABLE"
+                        or l2["statusCategory"] == "AVAILABLE"
+                    )
+                    else 0.0
+                )
+                dur_pen = 0.02 * min(total_dur_mins or 900, 2400)
+                conn_item["score"] = round(
+                    40.0 + leg_bonus - 0.04 * abs(wait_mins - 90) - dur_pen, 2
+                )
+                conn_unchecked.append(conn_item)
+
+    conn_verified.sort(key=lambda r: r["score"], reverse=True)
+    conn_unchecked.sort(key=lambda r: r["score"], reverse=True)
+    # Deduplicate by train pair (keep best class per leg1+leg2 pair)
+    connecting_recs: list[dict[str, Any]] = []
+    seen_pairs: set[tuple[str, str, str]] = set()
+    for c in conn_verified + conn_unchecked:
+        pkey = (c["hubStation"], c["leg1"]["trainNumber"], c["leg2"]["trainNumber"])
+        if pkey in seen_pairs:
+            continue
+        seen_pairs.add(pkey)
+        connecting_recs.append(c)
+        if len(connecting_recs) >= max_recommendations:
+            break
+
     merged = sorted(
         [*nearby_recs[:max_recommendations], *connecting_recs[:max_recommendations]],
         key=lambda r: r["score"],
         reverse=True,
     )[:max_recommendations]
 
-    # 3. Generate Factual User Advice (matching user prompt language)
     advice = _build_advice_text(
         from_station=from_station,
         to_station=to_station,
         language=language,
-        best_direct=best_direct,
-        top_nearby=nearby_recs[0] if nearby_recs else None,
-        top_connecting=connecting_recs[0] if connecting_recs else None,
+        nearby_recs=nearby_recs,
+        connecting_recs=connecting_recs,
     )
 
     return {
@@ -376,12 +472,14 @@ def build_smart_recommendations(
                 "statusCategory": best_direct["statusCategory"],
                 "confirmationProbability": best_direct["confirmationProbability"],
                 "confirmationPercentage": best_direct["confirmationPercentage"],
+                "predictionLabel": best_direct["predictionLabel"],
             }
             if best_direct
             else None
         ),
-        "nearbyOptions": nearby_recs[:max_recommendations],
-        "connectingOptions": connecting_recs[:max_recommendations],
+        "directScores": direct_scores,
+        "nearbyOptions": nearby_recs,
+        "connectingOptions": connecting_recs,
         "recommendations": merged,
         "advice": advice,
     }
@@ -392,76 +490,60 @@ def _build_advice_text(
     from_station: str,
     to_station: str,
     language: str,
-    best_direct: dict[str, Any] | None,
-    top_nearby: dict[str, Any] | None,
-    top_connecting: dict[str, Any] | None,
+    nearby_recs: list[dict[str, Any]],
+    connecting_recs: list[dict[str, Any]],
 ) -> str | None:
-    if not top_nearby and not top_connecting:
-        if best_direct and best_direct["statusCategory"] in {"RAC", "WL"}:
-            pct = best_direct["confirmationPercentage"]
-            if language == "hi":
-                return (
-                    f"{from_station} से {to_station} में अभी {best_direct['trainNumber']} "
-                    f"({best_direct['travelClass']}: {best_direct.get('status')}) का कन्फर्म होने का अनुमान ~{pct}% है।"
-                )
-            if language == "hinglish":
-                return (
-                    f"{from_station} → {to_station} mein {best_direct['trainNumber']} "
-                    f"({best_direct['travelClass']}: {best_direct.get('status')}) ka confirm chance ~{pct}% hai."
-                )
-            return (
-                f"Best direct option on {from_station} → {to_station} is {best_direct['trainNumber']} "
-                f"({best_direct['travelClass']}: {best_direct.get('status')}, ~{pct}% confirmation chance)."
-            )
+    top_nearby = nearby_recs[0] if nearby_recs else None
+    top_conn = connecting_recs[0] if connecting_recs else None
+    if not top_nearby and not top_conn:
         return None
 
+    is_indic = language in {"hi", "hinglish"}
     parts: list[str] = []
+
     if top_nearby:
-        is_avail = top_nearby["statusCategory"] == "AVAILABLE"
         dist_txt = f"{top_nearby['distanceKm']} km" if top_nearby.get("distanceKm") else "nearby"
-        if language == "hi":
-            seat_txt = f"कन्फर्म सीट ({top_nearby['status']})" if is_avail else f"{top_nearby['status']} (~{top_nearby['confirmationPercentage']}% चांस)"
+        if top_nearby["statusCategory"] == "AVAILABLE":
             parts.append(
-                f"नजदीकी स्टेशन सुझाव: {top_nearby['fromStation']} → {top_nearby['toStation']} ({dist_txt}) से "
-                f"ट्रेन {top_nearby['trainNumber']} ({top_nearby['travelClass']}) में {seat_txt} मिल रही है।"
+                f"Nearby Station ({top_nearby['fromStation']} → {top_nearby['toStation']}, {dist_txt}) par Train {top_nearby['trainNumber']} ({top_nearby['travelClass']}) mein confirmed seat ({top_nearby['status']}) available hai!"
+                if is_indic
+                else f"Confirmed seat ({top_nearby['status']}) available from nearby station {top_nearby['fromStation']} → {top_nearby['toStation']} ({dist_txt}) on Train {top_nearby['trainNumber']} ({top_nearby['travelClass']})."
             )
-        elif language == "hinglish":
-            seat_txt = f"available ticket ({top_nearby['status']})" if is_avail else f"{top_nearby['status']} (~{top_nearby['confirmationPercentage']}% chance)"
+        elif top_nearby["statusCategory"] == "NO_DATA":
             parts.append(
-                f"Smart Tip (Nearby Station): Agar aap {top_nearby['fromStation']} → {top_nearby['toStation']} ({dist_txt}) se "
-                f"Train {top_nearby['trainNumber']} ({top_nearby['travelClass']}) book karein toh {seat_txt} mil jayega!"
+                f"Nearby station {top_nearby['fromStation']} → {top_nearby['toStation']} ({dist_txt}) se {len(nearby_recs)} alternate train(s) mili hain — neeche 'Check Live' click karke turant seat dekhein."
+                if is_indic
+                else f"Found {len(nearby_recs)} alternate train(s) via nearby station {top_nearby['fromStation']} → {top_nearby['toStation']} ({dist_txt}) — click 'Check Live' below to see real-time seats."
             )
         else:
-            seat_txt = f"confirmed seat ({top_nearby['status']})" if is_avail else f"{top_nearby['status']} (~{top_nearby['confirmationPercentage']}% chance)"
             parts.append(
-                f"Nearby Station Tip: Boarding/alighting via {top_nearby['fromStation']} → {top_nearby['toStation']} ({dist_txt}) "
-                f"on Train {top_nearby['trainNumber']} ({top_nearby['travelClass']}) gives {seat_txt}."
+                f"Nearby option: {top_nearby['fromStation']} → {top_nearby['toStation']} ({dist_txt}) par Train {top_nearby['trainNumber']} ({top_nearby['travelClass']}: {top_nearby['status']}, ~{top_nearby['confirmationPercentage']}% chance)."
+                if is_indic
+                else f"Nearby option: Train {top_nearby['trainNumber']} from {top_nearby['fromStation']} → {top_nearby['toStation']} ({dist_txt}) has {top_nearby['travelClass']} {top_nearby['status']} (~{top_nearby['confirmationPercentage']}% chance)."
             )
 
-    if top_connecting:
-        l1 = top_connecting["leg1"]
-        l2 = top_connecting["leg2"]
-        hub = top_connecting["hubStation"]
-        wait_txt = top_connecting["transferWaitText"]
-        if language == "hi":
+    if top_conn:
+        hub = top_conn["hubStation"]
+        wait_txt = top_conn["transferWaitText"]
+        l1 = top_conn["leg1"]
+        l2 = top_conn["leg2"]
+        if top_conn["bothAvailable"]:
             parts.append(
-                f"कनेक्टिंग ट्रेन सुझाव: {hub} पर ट्रेन बदलें — "
-                f"{l1['trainNumber']} ({l1['fromStation']}→{hub}, {l1['travelClass']}: {l1.get('status') or 'Check'}) + "
-                f"{l2['trainNumber']} ({hub}→{l2['toStation']}, {l2['travelClass']}: {l2.get('status') or 'Check'}, {wait_txt} इंतज़ार) — "
-                f"कन्फर्म टिकट मिलने की संभावना ~{top_connecting['confirmationPercentage']}% है।"
+                f"Connecting option: {hub} par train change karein ({l1['trainNumber']} → {l2['trainNumber']}, {wait_txt} wait) — dono legs confirmed available hain!"
+                if is_indic
+                else f"Connecting option via {hub} ({l1['trainNumber']} → {l2['trainNumber']}, {wait_txt} layover) has confirmed seats on both legs!"
             )
-        elif language == "hinglish":
+        elif top_conn.get("needsLiveCheck"):
             parts.append(
-                f"Connecting Train Option: {hub} par train change karein — "
-                f"{l1['trainNumber']} ({l1['fromStation']}→{hub}, {l1['travelClass']}: {l1.get('status') or 'Check'}) + "
-                f"{l2['trainNumber']} ({hub}→{l2['toStation']}, {l2['travelClass']}: {l2.get('status') or 'Check'}, {wait_txt} wait) — "
-                f"dono legs confirm hone ka chance ~{top_connecting['confirmationPercentage']}% hai."
+                f"{hub} ke via {len(connecting_recs)} connecting train combination(s) mile hain ({l1['trainNumber']} → {l2['trainNumber']}, {wait_txt} wait) — dono legs ka live seat check yahin se karein."
+                if is_indic
+                else f"Found {len(connecting_recs)} connecting option(s) via {hub} ({l1['trainNumber']} → {l2['trainNumber']}, {wait_txt} layover) — check live seats on each leg below."
             )
         else:
             parts.append(
-                f"Connecting Train Option via {hub}: take {l1['trainNumber']} ({l1['fromStation']}→{hub}, {l1['travelClass']}: {l1.get('status') or 'Check'}) "
-                f"then {l2['trainNumber']} ({hub}→{l2['toStation']}, {l2['travelClass']}: {l2.get('status') or 'Check'}, {wait_txt} layover) "
-                f"for ~{top_connecting['confirmationPercentage']}% combined confirmation chance."
+                f"Connecting option via {hub}: {l1['trainNumber']} → {l2['trainNumber']} ({wait_txt} wait, ~{top_conn['confirmationPercentage']}% combined chance)."
+                if is_indic
+                else f"Connecting option via {hub}: {l1['trainNumber']} → {l2['trainNumber']} ({wait_txt} layover, ~{top_conn['confirmationPercentage']}% combined chance)."
             )
 
     return " ".join(parts)

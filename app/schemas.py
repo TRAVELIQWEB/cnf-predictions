@@ -234,6 +234,7 @@ class SearchRecommendRequest(BaseModel):
 
 class SearchRecommendResponse(BaseModel):
     bestDirect: dict[str, Any] | None = None
+    directScores: list[dict[str, Any]] = Field(default_factory=list)
     nearbyOptions: list[dict[str, Any]] = Field(default_factory=list)
     connectingOptions: list[dict[str, Any]] = Field(default_factory=list)
     recommendations: list[dict[str, Any]] = Field(default_factory=list)
