@@ -11,7 +11,8 @@ from typing import Any
 
 import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.neighbors import BallTree
+
+from app.portable_nlp import PortableCharTfidfIndex
 
 
 _EARTH_RADIUS_KM = 6371.0088
@@ -373,18 +374,21 @@ class StationGeoIndex:
             if len(tok) >= 2
         )
 
-        # Character n-gram TF-IDF index for fast typo-tolerant fuzzy matching (English + Hinglish + Hindi)
-        self._vectorizer = TfidfVectorizer(
+        # Portable char n-gram TF-IDF index (pure NumPy/SciPy arrays — zero sklearn pickle objects)
+        vectorizer = TfidfVectorizer(
             analyzer="char_wb",
             ngram_range=(2, 4),
             sublinear_tf=True,
             dtype=np.float32,
         )
-        self._tfidf_matrix = self._vectorizer.fit_transform(corpus_terms)
+        tfidf_matrix = vectorizer.fit_transform(corpus_terms)
+        self._tfidf_index = PortableCharTfidfIndex.from_sklearn_vectorizer(
+            vectorizer, tfidf_matrix
+        )
         self._corpus_terms: tuple[str, ...] = tuple(corpus_terms)
         self._corpus_codes: tuple[str, ...] = tuple(corpus_codes)
 
-        # Build BallTree over valid railway stations (tier >= 1) with coordinates
+        # Pure NumPy float64 Haversine arrays (100% Windows <-> Linux portable; avoids Cython BallTree pickle bug)
         geo_stations = [
             st
             for st in stations
@@ -394,10 +398,13 @@ class StationGeoIndex:
             and not (st.latitude == 0.0 and st.longitude == 0.0)
         ]
         self._geo_stations: list[StationRecord] = geo_stations
-        coords_rad = np.radians(
-            np.array([[st.latitude, st.longitude] for st in geo_stations], dtype=np.float64)
+        self._geo_lat_rad = np.radians(
+            np.array([st.latitude for st in geo_stations], dtype=np.float64)
         )
-        self._ball_tree = BallTree(coords_rad, metric="haversine")
+        self._geo_lon_rad = np.radians(
+            np.array([st.longitude for st in geo_stations], dtype=np.float64)
+        )
+        self._geo_cos_lat = np.cos(self._geo_lat_rad)
 
         # Separate index of major hubs (tier >= 3) for fast corridor hub discovery
         self._hub_stations: list[StationRecord] = [
@@ -490,11 +497,9 @@ class StationGeoIndex:
                 return self.by_code[code], 0.99
 
         # 2. Fast char n-gram TF-IDF top-K fuzzy retrieval + SequenceMatcher + tier rerank
-        q_vec = self._vectorizer.transform([norm])
-        if q_vec.nnz == 0:
+        scores = self._tfidf_index.cosine_similarities(norm)
+        if scores is None:
             return None, 0.0
-
-        scores = (self._tfidf_matrix @ q_vec.T).toarray().ravel()
         top_k = min(25, len(scores))
         top_indices = np.argpartition(-scores, top_k - 1)[:top_k]
 
@@ -566,36 +571,42 @@ class StationGeoIndex:
                             "_rank": (0, pos_idx, dist),
                         }
 
-        # 2. BallTree radius query across all India railway stations
-        origin_rad = np.radians([[origin.latitude, origin.longitude]])
-        radius_rad = radius_km / _EARTH_RADIUS_KM
-        indices, distances_rad = self._ball_tree.query_radius(
-            origin_rad,
-            r=radius_rad,
-            return_distance=True,
-            sort_results=True,
+        # 2. Vectorized pure-NumPy Haversine radius query across all India railway stations (~0.25 ms, OS-independent)
+        lat0 = math.radians(origin.latitude)
+        lon0 = math.radians(origin.longitude)
+        cos_lat0 = math.cos(lat0)
+        dlat = self._geo_lat_rad - lat0
+        dlon = self._geo_lon_rad - lon0
+        a = (
+            np.sin(dlat * 0.5) ** 2
+            + cos_lat0 * self._geo_cos_lat * (np.sin(dlon * 0.5) ** 2)
         )
-        for idx, dist_r in zip(indices[0], distances_rad[0]):
-            st = self._geo_stations[int(idx)]
-            if st.code in excluded or st.code in results_by_code:
-                continue
-            dist_km = float(dist_r * _EARTH_RADIUS_KM)
-            if dist_km < 0.5:
-                continue
-            # Prefer real/major stations (tier >= 2); skip tiny halts when far
-            if st.tier <= 1 and dist_km > 15.0:
-                continue
-            # Score balances proximity with station importance (prefer major junctions within radius)
-            rank_score = dist_km - (18.0 if st.tier == 4 else 10.0 if st.tier == 3 else 0.0)
-            results_by_code[st.code] = {
-                "stationCode": st.code,
-                "stationName": st.full_name,
-                "stationNameHi": st.name_hi or None,
-                "state": st.state or None,
-                "distanceKm": round(dist_km, 1),
-                "isMajor": st.tier >= 3,
-                "_rank": (1 if st.tier >= 3 else 2, rank_score, dist_km),
-            }
+        dists_km = 2.0 * _EARTH_RADIUS_KM * np.arcsin(np.minimum(1.0, np.sqrt(a)))
+        within_idx = np.flatnonzero(dists_km <= radius_km)
+        if len(within_idx) > 0:
+            order = np.argsort(dists_km[within_idx])
+            for pos in order:
+                idx = int(within_idx[pos])
+                dist_km = float(dists_km[idx])
+                st = self._geo_stations[idx]
+                if st.code in excluded or st.code in results_by_code:
+                    continue
+                if dist_km < 0.5:
+                    continue
+                # Prefer real/major stations (tier >= 2); skip tiny halts when far
+                if st.tier <= 1 and dist_km > 15.0:
+                    continue
+                # Score balances proximity with station importance (prefer major junctions within radius)
+                rank_score = dist_km - (18.0 if st.tier == 4 else 10.0 if st.tier == 3 else 0.0)
+                results_by_code[st.code] = {
+                    "stationCode": st.code,
+                    "stationName": st.full_name,
+                    "stationNameHi": st.name_hi or None,
+                    "state": st.state or None,
+                    "distanceKm": round(dist_km, 1),
+                    "isMajor": st.tier >= 3,
+                    "_rank": (1 if st.tier >= 3 else 2, rank_score, dist_km),
+                }
 
         ranked = sorted(results_by_code.values(), key=lambda x: x["_rank"])[:limit]
         return [{k: v for k, v in item.items() if k != "_rank"} for item in ranked]

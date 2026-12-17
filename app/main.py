@@ -379,13 +379,20 @@ def create_app(
             if payload.previousContext
             else None
         )
-        parsed = s_store.parse(
-            payload.prompt,
-            previous_context=prev_ctx,
-            nearby_radius_km=payload.nearbyRadiusKm,
-            nearby_limit=payload.nearbyLimit,
-            corridor_hub_limit=payload.corridorHubLimit,
-        )
+        try:
+            parsed = s_store.parse(
+                payload.prompt,
+                previous_context=prev_ctx,
+                nearby_radius_km=payload.nearbyRadiusKm,
+                nearby_limit=payload.nearbyLimit,
+                corridor_hub_limit=payload.corridorHubLimit,
+            )
+        except Exception:
+            logger.exception("Search NLU prompt parsing failed")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Search NLU parser error",
+            ) from None
         return SearchParseResponse(**parsed)
 
     @application.post(
