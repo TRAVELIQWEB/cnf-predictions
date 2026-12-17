@@ -212,6 +212,19 @@ class SearchCandidateTrain(BaseModel):
     distanceKm: float | None = None
     nearbySide: str | None = None
     hubStationName: str | None = None
+    journeyDate: str | None = None
+    dayOffset: int = 0
+
+
+class SearchSplitPairCandidate(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    splitType: str = "SAME_TRAIN_SPLIT"
+    hubStation: Annotated[str, Field(min_length=1, max_length=10)]
+    hubStationName: str = ""
+    transferWaitMinutes: int | None = None
+    leg1: SearchCandidateTrain
+    leg2: SearchCandidateTrain
 
 
 class SearchRecommendRequest(BaseModel):
@@ -227,6 +240,7 @@ class SearchRecommendRequest(BaseModel):
     nearbyCandidates: list[SearchCandidateTrain] = Field(default_factory=list)
     connectingLeg1Candidates: list[SearchCandidateTrain] = Field(default_factory=list)
     connectingLeg2Candidates: list[SearchCandidateTrain] = Field(default_factory=list)
+    splitCandidates: list[SearchSplitPairCandidate] = Field(default_factory=list)
     minTransferMinutes: Annotated[int, Field(ge=15, le=240)] = 45
     maxTransferMinutes: Annotated[int, Field(ge=60, le=720)] = 360
     maxRecommendations: Annotated[int, Field(ge=1, le=10)] = 5
@@ -234,8 +248,10 @@ class SearchRecommendRequest(BaseModel):
 
 class SearchRecommendResponse(BaseModel):
     bestDirect: dict[str, Any] | None = None
+    directScores: list[dict[str, Any]] = Field(default_factory=list)
     nearbyOptions: list[dict[str, Any]] = Field(default_factory=list)
     connectingOptions: list[dict[str, Any]] = Field(default_factory=list)
+    splitOptions: list[dict[str, Any]] = Field(default_factory=list)
     recommendations: list[dict[str, Any]] = Field(default_factory=list)
     advice: str | None = None
 

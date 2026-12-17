@@ -421,6 +421,9 @@ def create_app(
             connecting_leg2_candidates=[
                 c.model_dump() for c in payload.connectingLeg2Candidates
             ],
+            split_candidates=[
+                c.model_dump() for c in payload.splitCandidates
+            ],
             model_store=m_store if m_store.ready else None,
             min_transfer_minutes=payload.minTransferMinutes,
             max_transfer_minutes=payload.maxTransferMinutes,
