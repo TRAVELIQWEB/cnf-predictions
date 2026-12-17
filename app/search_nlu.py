@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -11,8 +11,13 @@ import numpy as np
 from sklearn.feature_extraction import DictVectorizer
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
-from sklearn.pipeline import FeatureUnion, Pipeline
+from sklearn.pipeline import FeatureUnion
 
+from app.portable_nlp import (
+    PortableDictVectorizer,
+    PortableLinearClassifier,
+    PortableWordCharVectorizer,
+)
 from app.station_geo import StationGeoIndex, normalize_text
 from app.train_index import (
     TrainNameIndex,
@@ -21,7 +26,10 @@ from app.train_index import (
 )
 
 
-_IST = ZoneInfo("Asia/Kolkata")
+try:
+    _IST: Any = ZoneInfo("Asia/Kolkata")
+except Exception:
+    _IST = timezone(timedelta(hours=5, minutes=30))
 
 VALID_CLASSES = ("1A", "2A", "3A", "3E", "SL", "CC", "EC", "2S", "FC", "EA")
 VALID_QUOTAS = ("GN", "TQ", "PT", "LD", "SS", "HP", "DP")
@@ -528,14 +536,14 @@ class RailSearchNLUModel:
         self.known_train_words_: frozenset[str] = (
             train_index.known_train_words if train_index is not None else frozenset()
         )
-        self.slot_vectorizer_: DictVectorizer | None = None
-        self.slot_clf_: LogisticRegression | None = None
-        self.intent_vectorizer_: FeatureUnion | None = None
-        self.only_available_clf_: LogisticRegression | None = None
-        self.time_of_day_clf_: LogisticRegression | None = None
-        self.sort_by_clf_: LogisticRegression | None = None
-        self.quota_clf_: LogisticRegression | None = None
-        self.want_alt_clf_: LogisticRegression | None = None
+        self.slot_vectorizer_: PortableDictVectorizer | None = None
+        self.slot_clf_: PortableLinearClassifier | None = None
+        self.intent_vectorizer_: PortableWordCharVectorizer | None = None
+        self.only_available_clf_: PortableLinearClassifier | None = None
+        self.time_of_day_clf_: PortableLinearClassifier | None = None
+        self.sort_by_clf_: PortableLinearClassifier | None = None
+        self.quota_clf_: PortableLinearClassifier | None = None
+        self.want_alt_clf_: PortableLinearClassifier | None = None
 
     def fit_slot_tagger(
         self,
@@ -553,31 +561,35 @@ class RailSearchNLUModel:
                 )
                 y_tags.append(label)
 
-        self.slot_vectorizer_ = DictVectorizer(sparse=True, dtype=np.float32)
-        X_mat = self.slot_vectorizer_.fit_transform(X_dicts)
-        self.slot_clf_ = LogisticRegression(
+        dv = DictVectorizer(sparse=True, dtype=np.float32)
+        X_mat = dv.fit_transform(X_dicts)
+        clf = LogisticRegression(
             solver="lbfgs",
             max_iter=120,
             tol=1e-3,
             C=2.0,
             random_state=42,
         )
-        self.slot_clf_.fit(X_mat, y_tags)
+        clf.fit(X_mat, y_tags)
+        self.slot_vectorizer_ = PortableDictVectorizer.from_sklearn(dv)
+        self.slot_clf_ = PortableLinearClassifier.from_sklearn(clf)
 
     def predict_token_slots(self, tokens: list[str]) -> tuple[list[str], list[float]]:
         if not tokens or self.slot_vectorizer_ is None or self.slot_clf_ is None:
             return ["O"] * len(tokens), [0.0] * len(tokens)
         train_words = getattr(self, "known_train_words_", frozenset())
-        feats = [
-            _token_features(tokens, idx, self.station_index.known_tokens, self.station_codes_, train_words)
-            for idx in range(len(tokens))
-        ]
-        X_mat = self.slot_vectorizer_.transform(feats)
-        probs = self.slot_clf_.predict_proba(X_mat)
-        classes = list(self.slot_clf_.classes_)
-        best_indices = np.argmax(probs, axis=1)
-        tags = [classes[int(i)] for i in best_indices]
-        confs = [float(probs[row_i, int(cls_i)]) for row_i, cls_i in enumerate(best_indices)]
+        tags: list[str] = []
+        confs: list[float] = []
+        classes = self.slot_clf_.classes_
+        for idx in range(len(tokens)):
+            fdict = _token_features(
+                tokens, idx, self.station_index.known_tokens, self.station_codes_, train_words
+            )
+            cols, vals = self.slot_vectorizer_.transform_one(fdict)
+            probs = self.slot_clf_.predict_proba_sparse_one(cols, vals)
+            best_i = int(np.argmax(probs))
+            tags.append(str(classes[best_i]))
+            confs.append(float(probs[best_i]))
         return tags, confs
 
     def fit_intent_classifiers(
@@ -591,28 +603,52 @@ class RailSearchNLUModel:
         y_want_alt: list[int],
     ) -> None:
         norm_prompts = [normalize_text(p) for p in prompts]
-        self.intent_vectorizer_ = _build_shared_text_vectorizer()
-        X_text = self.intent_vectorizer_.fit_transform(norm_prompts)
+        union = _build_shared_text_vectorizer()
+        X_text = union.fit_transform(norm_prompts)
+        self.intent_vectorizer_ = PortableWordCharVectorizer.from_sklearn_feature_union(union)
 
-        self.only_available_clf_ = _make_fast_logreg(2.5)
-        self.only_available_clf_.fit(X_text, y_only_available)
+        oa_clf = _make_fast_logreg(2.5).fit(X_text, y_only_available)
+        td_clf = _make_fast_logreg(2.5).fit(X_text, y_time_of_day)
+        sb_clf = _make_fast_logreg(2.5).fit(X_text, y_sort_by)
+        q_clf = _make_fast_logreg(2.5).fit(X_text, y_quota)
+        wa_clf = _make_fast_logreg(2.5).fit(X_text, y_want_alt)
 
-        self.time_of_day_clf_ = _make_fast_logreg(2.5)
-        self.time_of_day_clf_.fit(X_text, y_time_of_day)
+        self.only_available_clf_ = PortableLinearClassifier.from_sklearn(oa_clf)
+        self.time_of_day_clf_ = PortableLinearClassifier.from_sklearn(td_clf)
+        self.sort_by_clf_ = PortableLinearClassifier.from_sklearn(sb_clf)
+        self.quota_clf_ = PortableLinearClassifier.from_sklearn(q_clf)
+        self.want_alt_clf_ = PortableLinearClassifier.from_sklearn(wa_clf)
 
-        self.sort_by_clf_ = _make_fast_logreg(2.5)
-        self.sort_by_clf_.fit(X_text, y_sort_by)
-
-        self.quota_clf_ = _make_fast_logreg(2.5)
-        self.quota_clf_.fit(X_text, y_quota)
-
-        self.want_alt_clf_ = _make_fast_logreg(2.5)
-        self.want_alt_clf_.fit(X_text, y_want_alt)
-
-    def transform_intent_prompts(self, prompts: list[str]) -> Any:
+    def predict_intent_batch(
+        self,
+        prompts: list[str],
+    ) -> dict[str, list[Any]]:
         if self.intent_vectorizer_ is None:
             raise RuntimeError("Intent vectorizer is not fitted")
-        return self.intent_vectorizer_.transform([normalize_text(p) for p in prompts])
+        oa_out: list[int] = []
+        td_out: list[str] = []
+        sb_out: list[str] = []
+        q_out: list[str] = []
+        wa_out: list[int] = []
+        for p in prompts:
+            cols, vals = self.intent_vectorizer_.transform_one(normalize_text(p))
+            p_oa = self.only_available_clf_.predict_proba_sparse_one(cols, vals)  # type: ignore[union-attr]
+            oa_out.append(int(self.only_available_clf_.classes_[int(np.argmax(p_oa))]))  # type: ignore[union-attr]
+            p_td = self.time_of_day_clf_.predict_proba_sparse_one(cols, vals)  # type: ignore[union-attr]
+            td_out.append(str(self.time_of_day_clf_.classes_[int(np.argmax(p_td))]))  # type: ignore[union-attr]
+            p_sb = self.sort_by_clf_.predict_proba_sparse_one(cols, vals)  # type: ignore[union-attr]
+            sb_out.append(str(self.sort_by_clf_.classes_[int(np.argmax(p_sb))]))  # type: ignore[union-attr]
+            p_q = self.quota_clf_.predict_proba_sparse_one(cols, vals)  # type: ignore[union-attr]
+            q_out.append(str(self.quota_clf_.classes_[int(np.argmax(p_q))]))  # type: ignore[union-attr]
+            p_wa = self.want_alt_clf_.predict_proba_sparse_one(cols, vals)  # type: ignore[union-attr]
+            wa_out.append(int(self.want_alt_clf_.classes_[int(np.argmax(p_wa))]))  # type: ignore[union-attr]
+        return {
+            "only_available": oa_out,
+            "time_of_day": td_out,
+            "sort_by": sb_out,
+            "quota": q_out,
+            "want_alt": wa_out,
+        }
 
     def _extract_from_to_spans(
         self,
@@ -772,17 +808,17 @@ class RailSearchNLUModel:
             if not classes:
                 classes = ["SL", "3A", "2A"]
 
-        # 4. Trained ML intent classifiers (single shared TF-IDF transform) + deterministic guardrails
-        X_prompt = (
-            self.intent_vectorizer_.transform([norm_prompt])
+        # 4. Trained ML intent classifiers (single portable TF-IDF transform) + deterministic guardrails
+        prompt_sparse = (
+            self.intent_vectorizer_.transform_one(norm_prompt)
             if self.intent_vectorizer_ is not None
             else None
         )
         only_avail_ml = False
         only_avail_prob = 0.5
-        if X_prompt is not None and self.only_available_clf_ is not None:
-            proba = self.only_available_clf_.predict_proba(X_prompt)[0]
-            pos_idx = list(self.only_available_clf_.classes_).index(1)
+        if prompt_sparse is not None and self.only_available_clf_ is not None:
+            proba = self.only_available_clf_.predict_proba_sparse_one(*prompt_sparse)
+            pos_idx = self.only_available_clf_.classes_.index(1)
             only_avail_prob = float(proba[pos_idx])
             only_avail_ml = only_avail_prob >= 0.55
 
@@ -807,24 +843,24 @@ class RailSearchNLUModel:
             quota = "LD"
         elif re.search(r"\b(senior|lower\s*berth\s*quota|ss)\b", norm_prompt):
             quota = "SS"
-        elif X_prompt is not None and self.quota_clf_ is not None:
-            q_probs = self.quota_clf_.predict_proba(X_prompt)[0]
+        elif prompt_sparse is not None and self.quota_clf_ is not None:
+            q_probs = self.quota_clf_.predict_proba_sparse_one(*prompt_sparse)
             q_best_idx = int(np.argmax(q_probs))
             if float(q_probs[q_best_idx]) >= 0.65:
                 quota = str(self.quota_clf_.classes_[q_best_idx])
 
         # Time of Day
         time_of_day = "ANY"
-        if X_prompt is not None and self.time_of_day_clf_ is not None:
-            td_probs = self.time_of_day_clf_.predict_proba(X_prompt)[0]
+        if prompt_sparse is not None and self.time_of_day_clf_ is not None:
+            td_probs = self.time_of_day_clf_.predict_proba_sparse_one(*prompt_sparse)
             td_idx = int(np.argmax(td_probs))
             if float(td_probs[td_idx]) >= 0.58:
                 time_of_day = str(self.time_of_day_clf_.classes_[td_idx])
 
         # Sort By
         sort_by = "AVAILABILITY"
-        if X_prompt is not None and self.sort_by_clf_ is not None:
-            sb_probs = self.sort_by_clf_.predict_proba(X_prompt)[0]
+        if prompt_sparse is not None and self.sort_by_clf_ is not None:
+            sb_probs = self.sort_by_clf_.predict_proba_sparse_one(*prompt_sparse)
             sb_idx = int(np.argmax(sb_probs))
             if float(sb_probs[sb_idx]) >= 0.60:
                 sort_by = str(self.sort_by_clf_.classes_[sb_idx])
@@ -836,9 +872,9 @@ class RailSearchNLUModel:
                 norm_prompt,
             )
         )
-        if not wants_alternatives and X_prompt is not None and self.want_alt_clf_ is not None:
-            wa_probs = self.want_alt_clf_.predict_proba(X_prompt)[0]
-            pos_i = list(self.want_alt_clf_.classes_).index(1)
+        if not wants_alternatives and prompt_sparse is not None and self.want_alt_clf_ is not None:
+            wa_probs = self.want_alt_clf_.predict_proba_sparse_one(*prompt_sparse)
+            pos_i = self.want_alt_clf_.classes_.index(1)
             wants_alternatives = float(wa_probs[pos_i]) >= 0.65
 
         # Train number & named-train resolution (using trained TRAIN slot + 5,159-train TrainNameIndex)

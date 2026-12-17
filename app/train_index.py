@@ -11,6 +11,8 @@ from typing import Any
 import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
 
+from app.portable_nlp import PortableCharTfidfIndex
+
 
 # Expand common IRCTC uppercase abbreviations so natural user queries ("ranikhet express",
 # "kalka shatabdi", "goa sampark kranti", "mandore superfast") match abbreviated IRCTC names
@@ -159,13 +161,16 @@ class TrainNameIndex:
             if len(w) >= 4 and w not in _GENERIC_TRAIN_SUFFIXES
         )
 
-        self._vectorizer = TfidfVectorizer(
+        vectorizer = TfidfVectorizer(
             analyzer="char_wb",
             ngram_range=(2, 4),
             sublinear_tf=True,
             dtype=np.float32,
         )
-        self._tfidf_matrix = self._vectorizer.fit_transform(corpus_terms)
+        tfidf_matrix = vectorizer.fit_transform(corpus_terms)
+        self._tfidf_index = PortableCharTfidfIndex.from_sklearn_vectorizer(
+            vectorizer, tfidf_matrix
+        )
         self._corpus_terms: tuple[str, ...] = tuple(corpus_terms)
         self._corpus_numbers: tuple[tuple[str, ...], ...] = tuple(
             tuple(nums) for nums in corpus_numbers
@@ -260,10 +265,9 @@ class TrainNameIndex:
                 }
 
         # 3. Char n-gram TF-IDF + SequenceMatcher fuzzy retrieval (handles typos like "raniket", "mandore" vs "mandor")
-        q_vec = self._vectorizer.transform([core])
-        if q_vec.nnz == 0:
+        scores = self._tfidf_index.cosine_similarities(core)
+        if scores is None:
             return None
-        scores = (self._tfidf_matrix @ q_vec.T).toarray().ravel()
         top_k = min(20, len(scores))
         top_indices = np.argpartition(-scores, top_k - 1)[:top_k]
 

@@ -419,12 +419,12 @@ def train_search_nlu(
         y_tok_pred.extend(pred_tags)
 
     test_prompts = [r["prompt"] for r in test_rows]
-    X_test_text = eval_model.transform_intent_prompts(test_prompts)
-    oa_pred = eval_model.only_available_clf_.predict(X_test_text)  # type: ignore[union-attr]
-    td_pred = eval_model.time_of_day_clf_.predict(X_test_text)  # type: ignore[union-attr]
-    sb_pred = eval_model.sort_by_clf_.predict(X_test_text)  # type: ignore[union-attr]
-    q_pred = eval_model.quota_clf_.predict(X_test_text)  # type: ignore[union-attr]
-    wa_pred = eval_model.want_alt_clf_.predict(X_test_text)  # type: ignore[union-attr]
+    intent_preds = eval_model.predict_intent_batch(test_prompts)
+    oa_pred = intent_preds["only_available"]
+    td_pred = intent_preds["time_of_day"]
+    sb_pred = intent_preds["sort_by"]
+    q_pred = intent_preds["quota"]
+    wa_pred = intent_preds["want_alt"]
 
     # End-to-end route resolution accuracy on a 300-example slice of held-out test set
     e2e_slice = test_rows[:300]
