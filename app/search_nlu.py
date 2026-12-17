@@ -1,0 +1,867 @@
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from difflib import SequenceMatcher
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import numpy as np
+from sklearn.feature_extraction import DictVectorizer
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import FeatureUnion, Pipeline
+
+from app.station_geo import StationGeoIndex, normalize_text
+
+
+_IST = ZoneInfo("Asia/Kolkata")
+
+VALID_CLASSES = ("1A", "2A", "3A", "3E", "SL", "CC", "EC", "2S", "FC", "EA")
+VALID_QUOTAS = ("GN", "TQ", "PT", "LD", "SS", "HP", "DP")
+VALID_TIMES = ("ANY", "MORNING", "AFTERNOON", "EVENING", "NIGHT")
+VALID_SORTS = ("AVAILABILITY", "FASTEST", "EARLIEST", "CHEAPEST")
+
+_FROM_MARKERS = frozenset({"from", "frm", "se", "से"})
+_TO_MARKERS = frozenset({"to", "tak", "tk", "for", "->", "→", "तक", "को", "जाना", "jana", "jaana", "ke", "liye"})
+_ROUTE_CONNECTORS = frozenset({"se", "to", "->", "→", "से", "तक"})
+_STOP_WORDS = frozenset(
+    {
+        "train", "trains", "trn", "gadi", "gaadi", "rail", "ticket", "tickets", "tkt",
+        "seat", "seats", "class", "classes", "cls", "quota", "book", "booking", "karo", "karna",
+        "show", "find", "search", "check", "give", "need", "want", "please", "plz", "pls",
+        "dikhao", "dikha", "btao", "batao", "bata", "chahiye", "chaiye", "chahie", "mil", "milegi", "milne",
+        "only", "sirf", "bas", "just", "and", "or", "ya", "aur", "with", "in", "on", "at", "of",
+        "ki", "ke", "ka", "ko", "me", "mein", "mai", "par", "pe", "wali", "wala", "wale", "hai", "hain", "ho",
+        "ट्रेन", "गाड़ी", "टिकट", "सीट", "चाहिए", "दिखाओ", "बताओ", "सिर्फ", "केवल", "और", "या",
+        "की", "के", "का", "को", "में", "पर", "वाली", "वाला", "है", "हैं", "लिए", "जाने", "जाना",
+        "from", "frm", "se", "to", "tak", "for", "से", "तक",
+        "available", "avail", "avl", "cnf", "confirm", "confirmed", "confiremed", "cnfrm", "confrm",
+        "khali", "pakka", "paka", "कन्फर्म", "कन्फ़र्म", "पक्का", "खाली", "उपलब्ध",
+        "all", "sab", "sabhi", "waitlist", "wl", "rac",
+        "sleeper", "sliper", "sleper", "slpr", "sl", "स्लीपर",
+        "ac", "3a", "3ac", "third", "3rd", "3e", "economy", "2a", "2ac", "second", "2nd",
+        "1a", "1ac", "first", "1st", "cc", "chair", "car", "ec", "executive", "2s", "sitting", "एसी",
+        "tatkal", "tatkl", "tq", "premium", "pt", "ladies", "ld", "senior", "ss", "general", "gn", "तत्काल", "लेडीज",
+        "today", "aaj", "aj", "आज",
+        "tomorrow", "towmrow", "tommorow", "tomorow", "tommrow", "tmrw", "tmr", "kal", "kl", "कल",
+        "parso", "parson", "prso", "परसों", "परसो", "narso", "tarso", "नरसों",
+        "day", "after", "next", "agla", "agle", "prev", "previous", "pichla", "din", "date", "tarikh", "तारीख",
+        "morning", "mrng", "subah", "subha", "savere", "सुबह",
+        "afternoon", "dopahar", "dopehar", "दोपहर",
+        "evening", "evng", "shaam", "sham", "शाम",
+        "night", "nght", "raat", "rat", "overnight", "रात",
+        "fast", "fastest", "tez", "tej", "jaldi", "तेज", "जल्दी",
+        "cheap", "cheapest", "sasta", "sasti", "lowest", "fare", "kam", "price", "kiraya", "सस्ता", "सस्ती",
+        "earliest", "pehle", "pahle", "sabse", "सबसे", "पहले",
+        "nearby", "near", "paas", "pas", "alternate", "alternative", "connecting", "connect", "jugaad", "jugad", "split", "change", "pass",
+        "नजदीकी", "पास", "कनेक्टिंग",
+        "rajdhani", "shatabdi", "vande", "bharat", "duronto", "garib", "rath", "tejas", "humsafar", "sampark", "kranti", "superfast", "express", "mail", "passenger",
+        "jan", "january", "feb", "february", "mar", "march", "apr", "april", "may", "jun", "june",
+        "jul", "july", "aug", "august", "sep", "sept", "september", "oct", "october", "nov", "november", "dec", "december",
+        "mon", "monday", "tue", "tuesday", "wed", "wednesday", "thu", "thursday", "fri", "friday", "sat", "saturday", "sun", "sunday",
+        "somwar", "mangalwar", "budhwar", "guruwar", "shukrawar", "shaniwar", "raviwar",
+        "सोमवार", "मंगलवार", "बुधवार", "गुरुवार", "शुक्रवार", "शनिवार", "रविवार",
+    }
+)
+
+_MONTH_MAP: dict[str, int] = {
+    "jan": 1, "january": 1, "जनवरी": 1,
+    "feb": 2, "february": 2, "फरवरी": 2,
+    "mar": 3, "march": 3, "मार्च": 3,
+    "apr": 4, "april": 4, "अप्रैल": 4,
+    "may": 5, "मई": 5,
+    "jun": 6, "june": 6, "जून": 6,
+    "jul": 7, "july": 7, "जुलाई": 7,
+    "aug": 8, "august": 8, "अगस्त": 8,
+    "sep": 9, "sept": 9, "september": 9, "सितंबर": 9,
+    "oct": 10, "october": 10, "अक्टूबर": 10,
+    "nov": 11, "november": 11, "नवंबर": 11,
+    "dec": 12, "december": 12, "दिसंबर": 12,
+}
+
+_WEEKDAY_MAP: dict[str, int] = {
+    "monday": 0, "mon": 0, "somwar": 0, "somvar": 0, "सोमवार": 0,
+    "tuesday": 1, "tue": 1, "mangalwar": 1, "mangalvar": 1, "मंगलवार": 1,
+    "wednesday": 2, "wed": 2, "budhwar": 2, "budhvar": 2, "बुधवार": 2,
+    "thursday": 3, "thu": 3, "guruwar": 3, "veerwar": 3, "गुरुवार": 3,
+    "friday": 4, "fri": 4, "shukrawar": 4, "shukravar": 4, "शुक्रवार": 4,
+    "saturday": 5, "sat": 5, "shaniwar": 5, "shanivar": 5, "शनिवार": 5,
+    "sunday": 6, "sun": 6, "raviwar": 6, "itwar": 6, "रविवार": 6,
+}
+
+_TRAIN_HINTS: tuple[str, ...] = (
+    "vande bharat",
+    "garib rath",
+    "sampark kranti",
+    "jan shatabdi",
+    "rajdhani",
+    "shatabdi",
+    "duronto",
+    "tejas",
+    "humsafar",
+    "superfast",
+    "double decker",
+    "intercity",
+)
+
+_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+_TOKEN_RE = re.compile(r"->|→|[A-Za-z0-9\u0900-\u097F]+(?:[-/][A-Za-z0-9\u0900-\u097F]+)*")
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_MOBILE_RE = re.compile(r"(?:\+91[\s-]?|0)?\b([6-9]\d{9})\b")
+_PASSENGER_RE = re.compile(
+    r"\b([A-Za-z]{2,20}(?:\s+[A-Za-z]{2,20})?)\s+(\d{1,2})\s*(?:yrs?|yr|y)?\s*(m|f|t|male|female|transgender)\b(?:\s*(lb|mb|ub|sl|su|ws|nc|lower|middle|upper|side\s*lower|side\s*upper|window))?",
+    re.IGNORECASE,
+)
+
+_BERTH_MAP: dict[str, str] = {
+    "lb": "LB", "lower": "LB",
+    "mb": "MB", "middle": "MB",
+    "ub": "UB", "upper": "UB",
+    "sl": "SL", "side lower": "SL", "sidelower": "SL",
+    "su": "SU", "side upper": "SU", "sideupper": "SU",
+    "ws": "WS", "window": "WS",
+    "nc": "NC",
+}
+
+_HINGLISH_WORDS = frozenset(
+    {
+        "se", "kal", "kl", "parso", "parson", "aaj", "aj", "dikhao", "chahiye", "chaiye",
+        "ki", "ke", "ka", "me", "mein", "sirf", "raat", "subah", "savere", "dopahar", "shaam", "sham",
+        "sasta", "sasti", "tez", "tej", "jaldi", "wapsi", "btao", "batao", "sab", "sabhi", "khali",
+        "pakka", "jana", "jaana", "gadi", "gaadi", "wali", "wala", "paas", "jugaad", "jugad", "dilli",
+    }
+)
+
+
+def tokenize_prompt(prompt: str) -> list[str]:
+    cleaned = _EMAIL_RE.sub(" ", prompt)
+    cleaned = _MOBILE_RE.sub(" ", cleaned)
+    return _TOKEN_RE.findall(cleaned)
+
+
+def detect_prompt_language(prompt: str) -> str:
+    if _DEVANAGARI_RE.search(prompt):
+        return "hi"
+    tokens = {t.lower() for t in tokenize_prompt(prompt)}
+    if tokens & _HINGLISH_WORDS:
+        return "hinglish"
+    return "en"
+
+
+def _fuzzy_in_set(token: str, vocab: tuple[str, ...], threshold: float = 0.78) -> bool:
+    if token in vocab:
+        return True
+    if len(token) < 4 or _DEVANAGARI_RE.search(token):
+        return False
+    for word in vocab:
+        if abs(len(token) - len(word)) > 2:
+            continue
+        if SequenceMatcher(None, token, word).ratio() >= threshold:
+            return True
+    return False
+
+
+def _token_looks_like_date(tok: str) -> bool:
+    low = tok.lower()
+    if low in _MONTH_MAP or low in _WEEKDAY_MAP:
+        return True
+    if low in {"aaj", "today", "kal", "kl", "tomorrow", "tmrw", "tmr", "parso", "parson", "narso", "tarso", "आज", "कल", "परसों", "परसो", "नरसों"}:
+        return True
+    if re.fullmatch(r"20\d{2}-\d{2}-\d{2}|\d{1,2}/\d{1,2}(?:/\d{2,4})?", low):
+        return True
+    return _fuzzy_in_set(low, ("tomorrow", "tommorow", "today", "parso"), 0.72)
+
+
+def _token_looks_like_class(tok: str) -> bool:
+    low = tok.lower()
+    if low in {"sl", "sleeper", "3a", "3ac", "3e", "2a", "2ac", "1a", "1ac", "cc", "ec", "2s", "ac", "fc", "ea", "स्लीपर", "एसी"}:
+        return True
+    return _fuzzy_in_set(low, ("sleeper", "economy", "executive", "sitting"), 0.74)
+
+
+def _token_looks_like_confirm(tok: str) -> bool:
+    low = tok.lower()
+    if low in {"available", "avail", "avl", "cnf", "confirm", "confirmed", "khali", "pakka", "कन्फर्म", "कन्फ़र्म", "पक्का", "उपलब्ध", "खाली"}:
+        return True
+    return _fuzzy_in_set(low, ("available", "confirmed", "confirm"), 0.74)
+
+
+def _token_features(
+    tokens: list[str],
+    idx: int,
+    known_station_tokens: frozenset[str],
+    station_codes: frozenset[str],
+) -> dict[str, Any]:
+    tok = tokens[idx]
+    low = tok.lower()
+    n = len(tokens)
+
+    feats: dict[str, Any] = {
+        "bias": 1.0,
+        "pos_rel": round(idx / max(1, n - 1), 2),
+        "is_first": idx == 0,
+        "is_last": idx == n - 1,
+        "len": min(len(tok), 15),
+        "is_digit": tok.isdigit(),
+        "is_hi": bool(_DEVANAGARI_RE.search(tok)),
+        "is_upper_code": bool(re.fullmatch(r"[A-Z]{2,5}", tok) and tok in station_codes),
+        "in_station_vocab": low in known_station_tokens or tok.upper() in station_codes,
+        "in_stop_words": low in _STOP_WORDS,
+        "is_from_marker": low in _FROM_MARKERS,
+        "is_to_marker": low in _TO_MARKERS,
+        "is_connector": low in _ROUTE_CONNECTORS,
+        "is_date_tok": _token_looks_like_date(tok),
+        "is_class_tok": _token_looks_like_class(tok),
+        "is_confirm_tok": _token_looks_like_confirm(tok),
+        "prefix2": low[:2],
+        "suffix2": low[-2:],
+    }
+    if low in _STOP_WORDS or low in _ROUTE_CONNECTORS:
+        feats["word"] = low
+
+    # Check if there is a connector (se/to/->) before or after this token
+    conn_positions = [i for i, t in enumerate(tokens) if t.lower() in _ROUTE_CONNECTORS]
+    if conn_positions:
+        first_conn = conn_positions[0]
+        feats["rel_to_first_conn"] = max(-4, min(4, idx - first_conn))
+        feats["before_first_conn"] = idx < first_conn
+        feats["after_first_conn"] = idx > first_conn
+    else:
+        feats["no_conn"] = True
+
+    for offset in (-2, -1, 1, 2):
+        j = idx + offset
+        key = f"o{offset:+d}"
+        if 0 <= j < n:
+            nt = tokens[j]
+            nlow = nt.lower()
+            feats[f"{key}_from_m"] = nlow in _FROM_MARKERS
+            feats[f"{key}_to_m"] = nlow in _TO_MARKERS
+            feats[f"{key}_conn"] = nlow in _ROUTE_CONNECTORS
+            feats[f"{key}_stn"] = nlow in known_station_tokens or nt.upper() in station_codes
+            feats[f"{key}_stop"] = nlow in _STOP_WORDS
+            if nlow in _ROUTE_CONNECTORS or nlow in _FROM_MARKERS or nlow in _TO_MARKERS or nlow in {"train", "trains", "wali", "wala", "ki", "ke", "ka", "for", "only", "sirf"}:
+                feats[f"{key}_word"] = nlow
+        else:
+            feats[f"{key}_bos_eos"] = True
+
+    return feats
+
+
+def extract_date_from_prompt(
+    prompt: str,
+    now_ist: datetime,
+    base_date: date | None = None,
+) -> tuple[str | None, bool]:
+    """Return (YYYY-MM-DD, explicitly_found) with typo & Hindi/Hinglish support."""
+    today = now_ist.date()
+    base = base_date or today
+    lower = normalize_text(prompt)
+    tokens = tokenize_prompt(prompt)
+    low_tokens = [t.lower() for t in tokens]
+
+    # 1. Explicit ISO date YYYY-MM-DD
+    iso_m = re.search(r"\b(20\d{2}-\d{2}-\d{2})\b", prompt)
+    if iso_m:
+        try:
+            d = date.fromisoformat(iso_m.group(1))
+            return (today if d < today else d).isoformat(), True
+        except ValueError:
+            pass
+
+    # 2. Explicit DD/MM(/YYYY) or DD-MM(-YYYY)
+    dm_slash = re.search(r"\b(\d{1,2})[/-](\d{1,2})(?:[/-](20\d{2}|\d{2}))?\b", prompt)
+    if dm_slash:
+        day_i = int(dm_slash.group(1))
+        mon_i = int(dm_slash.group(2))
+        yr_raw = dm_slash.group(3)
+        yr_i = int(yr_raw) if yr_raw else today.year
+        if yr_i < 100:
+            yr_i += 2000
+        if 1 <= mon_i <= 12 and 1 <= day_i <= 31:
+            try:
+                d = date(yr_i, mon_i, day_i)
+                if not yr_raw and d < today:
+                    d = date(yr_i + 1, mon_i, day_i)
+                return (today if d < today else d).isoformat(), True
+            except ValueError:
+                pass
+
+    # 3. Day + Month ("20 dec", "25 december", "20 दिसंबर", "dec 20")
+    for idx, tok in enumerate(low_tokens):
+        if tok in _MONTH_MAP:
+            mon_i = _MONTH_MAP[tok]
+            day_i = None
+            if idx > 0 and low_tokens[idx - 1].isdigit():
+                day_i = int(low_tokens[idx - 1])
+            elif idx + 1 < len(low_tokens) and low_tokens[idx + 1].isdigit():
+                day_i = int(low_tokens[idx + 1])
+            if day_i and 1 <= day_i <= 31:
+                try:
+                    d = date(today.year, mon_i, day_i)
+                    if d < today:
+                        d = date(today.year + 1, mon_i, day_i)
+                    return d.isoformat(), True
+                except ValueError:
+                    pass
+
+    # 4. Relative Hindi/Hinglish/English words (including typos like towmrow, tommorow, tmrw)
+    if "day after tomorrow" in lower or any(
+        t in {"parso", "parson", "prso", "परसों", "परसो"} for t in low_tokens
+    ):
+        return (today + timedelta(days=2)).isoformat(), True
+    if any(t in {"narso", "tarso", "नरसों"} for t in low_tokens):
+        return (today + timedelta(days=3)).isoformat(), True
+    if any(t in {"aaj", "aj", "today", "आज"} for t in low_tokens) or any(
+        _fuzzy_in_set(t, ("today",), 0.80) for t in low_tokens
+    ):
+        return today.isoformat(), True
+    if (
+        any(t in {"kal", "kl", "tomorrow", "tmrw", "tmr", "tomo", "कल"} for t in low_tokens)
+        or any(_fuzzy_in_set(t, ("tomorrow", "tommorow", "tomorow"), 0.70) for t in low_tokens)
+    ):
+        return (today + timedelta(days=1)).isoformat(), True
+
+    if any(p in lower for p in ("next day", "agla din", "agle din", "+1 day")):
+        return (base + timedelta(days=1)).isoformat(), True
+    if any(p in lower for p in ("prev day", "previous day", "pichla din", "-1 day")):
+        cand = base - timedelta(days=1)
+        return (today if cand < today else cand).isoformat(), True
+
+    # 5. "in N days" / "N din baad"
+    in_days = re.search(r"\b(?:after|in)\s+(\d{1,2})\s+days?\b|\b(\d{1,2})\s+din\s+baad\b", lower)
+    if in_days:
+        delta = int(in_days.group(1) or in_days.group(2))
+        if 0 <= delta <= 120:
+            return (today + timedelta(days=delta)).isoformat(), True
+
+    # 6. Weekday ("monday", "next friday", "agla somwar", "सोमवार")
+    for tok in low_tokens:
+        if tok in _WEEKDAY_MAP:
+            target_wd = _WEEKDAY_MAP[tok]
+            diff = (target_wd - today.weekday()) % 7
+            if diff == 0:
+                diff = 7
+            return (today + timedelta(days=diff)).isoformat(), True
+
+    return None, False
+
+
+def extract_classes_from_prompt(prompt: str) -> list[str]:
+    lower = normalize_text(prompt)
+    tokens = [t.lower() for t in tokenize_prompt(prompt)]
+
+    if any(p in lower for p in ("all class", "all classes", "sab class", "sabhi class")):
+        return ["SL", "3E", "3A", "2A", "1A", "CC", "2S"]
+
+    classes: list[str] = []
+    if (
+        any(t in {"sleeper", "sliper", "sleper", "slpr", "sl", "स्लीपर"} for t in tokens)
+        or any(_fuzzy_in_set(t, ("sleeper",), 0.74) for t in tokens)
+    ):
+        classes.append("SL")
+    if re.search(r"\b(3a|3ac|third\s*ac|3rd\s*ac|3\s*tier|3\s*ac|थर्ड\s*एसी)\b", lower):
+        classes.append("3A")
+    if re.search(r"\b(3e|3ac\s*economy|economy|इकोनॉमी)\b", lower) or any(
+        _fuzzy_in_set(t, ("economy",), 0.78) for t in tokens
+    ):
+        classes.append("3E")
+    if re.search(r"\b(2a|2ac|second\s*ac|2nd\s*ac|2\s*tier|2\s*ac|सेकंड\s*एसी)\b", lower):
+        classes.append("2A")
+    if re.search(r"\b(1a|1ac|first\s*ac|1st\s*ac|1\s*ac|फर्स्ट\s*एसी)\b", lower):
+        classes.append("1A")
+    if re.search(r"\b(cc|chair\s*car|चेयर\s*कार)\b", lower):
+        classes.append("CC")
+    if re.search(r"\b(ec|executive|एग्जीक्यूटिव)\b", lower):
+        classes.append("EC")
+    if re.search(r"\b(2s|second\s*sitting|sitting|सिटिंग)\b", lower):
+        classes.append("2S")
+
+    if not classes and ("ac" in tokens or "एसी" in tokens):
+        classes.extend(["3A", "3E", "2A"])
+
+    # Deduplicate preserving order
+    return list(dict.fromkeys(classes))
+
+
+def extract_passengers_and_contact(prompt: str) -> tuple[list[dict[str, Any]], str | None, str | None]:
+    email_m = _EMAIL_RE.search(prompt)
+    mobile_m = _MOBILE_RE.search(prompt)
+    email = email_m.group(0).strip() if email_m else None
+    mobile = mobile_m.group(1) if mobile_m else None
+
+    passengers: list[dict[str, Any]] = []
+    for m in _PASSENGER_RE.finditer(prompt):
+        raw_name = m.group(1).strip()
+        # Avoid matching city/rail words as passenger names
+        if all(w.lower() in _STOP_WORDS for w in raw_name.split()):
+            continue
+        age = int(m.group(2))
+        if not (1 <= age <= 120):
+            continue
+        g_raw = m.group(3).upper()
+        gender = "M" if g_raw.startswith("M") else "F" if g_raw.startswith("F") else "T"
+        b_raw = normalize_text(m.group(4) or "")
+        berth = _BERTH_MAP.get(b_raw, "")
+        passengers.append(
+            {
+                "name": raw_name[:60],
+                "age": age,
+                "gender": gender,
+                "berthPreference": berth,
+            }
+        )
+        if len(passengers) >= 6:
+            break
+    return passengers, mobile, email
+
+
+def _build_shared_text_vectorizer() -> FeatureUnion:
+    return FeatureUnion(
+        [
+            (
+                "word",
+                TfidfVectorizer(
+                    ngram_range=(1, 2),
+                    min_df=2,
+                    max_features=4000,
+                    sublinear_tf=True,
+                    dtype=np.float32,
+                    token_pattern=r"(?u)\b[\w\u0900-\u097F]+\b",
+                ),
+            ),
+            (
+                "char",
+                TfidfVectorizer(
+                    analyzer="char_wb",
+                    ngram_range=(3, 5),
+                    min_df=3,
+                    max_features=6000,
+                    sublinear_tf=True,
+                    dtype=np.float32,
+                ),
+            ),
+        ]
+    )
+
+
+def _make_fast_logreg(c_val: float = 2.5) -> LogisticRegression:
+    return LogisticRegression(
+        solver="lbfgs",
+        max_iter=120,
+        tol=1e-3,
+        C=c_val,
+        random_state=42,
+    )
+
+
+class RailSearchNLUModel:
+    """CPU-trainable multilingual (Hindi/Hinglish/English + typos) railway prompt parser."""
+
+    def __init__(self, station_index: StationGeoIndex) -> None:
+        self.station_index = station_index
+        self.station_codes_: frozenset[str] = frozenset(
+            st.code for st in station_index.stations if st.tier > 0
+        )
+        self.slot_vectorizer_: DictVectorizer | None = None
+        self.slot_clf_: LogisticRegression | None = None
+        self.intent_vectorizer_: FeatureUnion | None = None
+        self.only_available_clf_: LogisticRegression | None = None
+        self.time_of_day_clf_: LogisticRegression | None = None
+        self.sort_by_clf_: LogisticRegression | None = None
+        self.quota_clf_: LogisticRegression | None = None
+        self.want_alt_clf_: LogisticRegression | None = None
+
+    def fit_slot_tagger(
+        self,
+        tokenized_prompts: list[list[str]],
+        token_labels: list[list[str]],
+    ) -> None:
+        X_dicts: list[dict[str, Any]] = []
+        y_tags: list[str] = []
+        known_tokens = self.station_index.known_tokens
+        for toks, labels in zip(tokenized_prompts, token_labels):
+            for idx, label in enumerate(labels):
+                X_dicts.append(_token_features(toks, idx, known_tokens, self.station_codes_))
+                y_tags.append(label)
+
+        self.slot_vectorizer_ = DictVectorizer(sparse=True, dtype=np.float32)
+        X_mat = self.slot_vectorizer_.fit_transform(X_dicts)
+        self.slot_clf_ = LogisticRegression(
+            solver="lbfgs",
+            max_iter=120,
+            tol=1e-3,
+            C=2.0,
+            random_state=42,
+        )
+        self.slot_clf_.fit(X_mat, y_tags)
+
+    def predict_token_slots(self, tokens: list[str]) -> tuple[list[str], list[float]]:
+        if not tokens or self.slot_vectorizer_ is None or self.slot_clf_ is None:
+            return ["O"] * len(tokens), [0.0] * len(tokens)
+        feats = [
+            _token_features(tokens, idx, self.station_index.known_tokens, self.station_codes_)
+            for idx in range(len(tokens))
+        ]
+        X_mat = self.slot_vectorizer_.transform(feats)
+        probs = self.slot_clf_.predict_proba(X_mat)
+        classes = list(self.slot_clf_.classes_)
+        best_indices = np.argmax(probs, axis=1)
+        tags = [classes[int(i)] for i in best_indices]
+        confs = [float(probs[row_i, int(cls_i)]) for row_i, cls_i in enumerate(best_indices)]
+        return tags, confs
+
+    def fit_intent_classifiers(
+        self,
+        prompts: list[str],
+        *,
+        y_only_available: list[int],
+        y_time_of_day: list[str],
+        y_sort_by: list[str],
+        y_quota: list[str],
+        y_want_alt: list[int],
+    ) -> None:
+        norm_prompts = [normalize_text(p) for p in prompts]
+        self.intent_vectorizer_ = _build_shared_text_vectorizer()
+        X_text = self.intent_vectorizer_.fit_transform(norm_prompts)
+
+        self.only_available_clf_ = _make_fast_logreg(2.5)
+        self.only_available_clf_.fit(X_text, y_only_available)
+
+        self.time_of_day_clf_ = _make_fast_logreg(2.5)
+        self.time_of_day_clf_.fit(X_text, y_time_of_day)
+
+        self.sort_by_clf_ = _make_fast_logreg(2.5)
+        self.sort_by_clf_.fit(X_text, y_sort_by)
+
+        self.quota_clf_ = _make_fast_logreg(2.5)
+        self.quota_clf_.fit(X_text, y_quota)
+
+        self.want_alt_clf_ = _make_fast_logreg(2.5)
+        self.want_alt_clf_.fit(X_text, y_want_alt)
+
+    def transform_intent_prompts(self, prompts: list[str]) -> Any:
+        if self.intent_vectorizer_ is None:
+            raise RuntimeError("Intent vectorizer is not fitted")
+        return self.intent_vectorizer_.transform([normalize_text(p) for p in prompts])
+
+    def _extract_from_to_spans(
+        self,
+        tokens: list[str],
+        tags: list[str],
+        tag_confs: list[float],
+    ) -> tuple[str, str, float]:
+        """Combine trained slot tagger predictions with structural fallback for FROM/TO spans."""
+        from_tokens: list[str] = []
+        to_tokens: list[str] = []
+        from_confs: list[float] = []
+        to_confs: list[float] = []
+
+        for tok, tag, conf in zip(tokens, tags, tag_confs):
+            if tag == "FROM" and tok.lower() not in _STOP_WORDS:
+                from_tokens.append(tok)
+                from_confs.append(conf)
+            elif tag == "TO" and tok.lower() not in _STOP_WORDS:
+                to_tokens.append(tok)
+                to_confs.append(conf)
+
+        # Fallback: if slot tagger missed one side around an explicit connector ("se" / "to" / "->" / "से")
+        if not from_tokens or not to_tokens:
+            conn_idx = next(
+                (i for i, t in enumerate(tokens) if t.lower() in _ROUTE_CONNECTORS),
+                None,
+            )
+            if conn_idx is not None:
+                if not from_tokens:
+                    left_cand: list[str] = []
+                    for j in range(conn_idx - 1, max(-1, conn_idx - 4), -1):
+                        if tokens[j].lower() in _STOP_WORDS or _token_looks_like_date(tokens[j]) or _token_looks_like_class(tokens[j]):
+                            if left_cand:
+                                break
+                            continue
+                        left_cand.insert(0, tokens[j])
+                        if len(left_cand) >= 2:
+                            break
+                    if left_cand:
+                        from_tokens = left_cand
+                        from_confs = [0.75] * len(left_cand)
+                if not to_tokens:
+                    right_cand: list[str] = []
+                    for j in range(conn_idx + 1, min(len(tokens), conn_idx + 4)):
+                        if tokens[j].lower() in _STOP_WORDS or _token_looks_like_date(tokens[j]) or _token_looks_like_class(tokens[j]):
+                            if right_cand:
+                                break
+                            continue
+                        right_cand.append(tokens[j])
+                        if len(right_cand) >= 2:
+                            break
+                    if right_cand:
+                        to_tokens = right_cand
+                        to_confs = [0.75] * len(right_cand)
+
+        from_query = " ".join(from_tokens).strip()
+        to_query = " ".join(to_tokens).strip()
+        avg_conf = (
+            float(np.mean(from_confs + to_confs))
+            if (from_confs and to_confs)
+            else 0.35
+        )
+        return from_query, to_query, avg_conf
+
+    def _resolve_span_smart(self, span: str) -> tuple[Any, float, str]:
+        """Resolve a possibly multi-word station span (trimming stray trailing/leading words if needed)."""
+        if not span:
+            return None, 0.0, ""
+        st, score = self.station_index.resolve_station(span)
+        if st and score >= 0.78:
+            return st, score, span
+        parts = span.split()
+        if len(parts) > 1:
+            # Try sub-phrases (longest first, preferring non-stop words)
+            best = (st, score, span)
+            for length in range(len(parts) - 1, 0, -1):
+                for start in range(0, len(parts) - length + 1):
+                    sub = " ".join(parts[start : start + length])
+                    if all(w.lower() in _STOP_WORDS for w in sub.split()):
+                        continue
+                    cand_st, cand_score = self.station_index.resolve_station(sub)
+                    if cand_st and cand_score > best[1]:
+                        best = (cand_st, cand_score, sub)
+            return best
+        return st, score, span
+
+    def parse(
+        self,
+        prompt: str,
+        *,
+        previous_context: dict[str, Any] | None = None,
+        now_ist: datetime | None = None,
+        nearby_radius_km: float = 65.0,
+        nearby_limit: int = 5,
+        corridor_hub_limit: int = 3,
+    ) -> dict[str, Any]:
+        now = now_ist or datetime.now(_IST)
+        today_iso = now.date().isoformat()
+        tomorrow_iso = (now.date() + timedelta(days=1)).isoformat()
+
+        trimmed = prompt.strip()
+        norm_prompt = normalize_text(trimmed)
+        language = detect_prompt_language(trimmed)
+        tokens = tokenize_prompt(trimmed)
+        low_tokens = [t.lower() for t in tokens]
+
+        # 1. Token slot tagging for FROM / TO
+        tags, tag_confs = self.predict_token_slots(tokens)
+        from_query, to_query, slot_conf = self._extract_from_to_spans(tokens, tags, tag_confs)
+        from_st, from_score, from_clean = self._resolve_span_smart(from_query)
+        to_st, to_score, to_clean = self._resolve_span_smart(to_query)
+
+        # Handle conversational follow-up when previous_context provides route
+        is_swap = any(t in {"return", "wapsi", "vaapsi", "reverse", "swap", "ulta", "वापसी"} for t in low_tokens)
+        if (not from_st or not to_st) and previous_context:
+            prev_from = str(previous_context.get("fromStation") or "").strip().upper()
+            prev_to = str(previous_context.get("toStation") or "").strip().upper()
+            if prev_from and prev_to:
+                if is_swap:
+                    from_st = self.station_index.by_code.get(self.station_index.canonical_code(prev_to) or prev_to)
+                    to_st = self.station_index.by_code.get(self.station_index.canonical_code(prev_from) or prev_from)
+                    from_clean = from_st.code if from_st else prev_to
+                    to_clean = to_st.code if to_st else prev_from
+                    from_score = to_score = 0.98
+                    slot_conf = 0.95
+                elif not from_st and not to_st:
+                    from_st = self.station_index.by_code.get(self.station_index.canonical_code(prev_from) or prev_from)
+                    to_st = self.station_index.by_code.get(self.station_index.canonical_code(prev_to) or prev_to)
+                    from_clean = from_st.code if from_st else prev_from
+                    to_clean = to_st.code if to_st else prev_to
+                    from_score = to_score = 0.95
+                    slot_conf = 0.92
+
+        # 2. Date extraction
+        prev_date_obj: date | None = None
+        if previous_context and previous_context.get("journeyDate"):
+            try:
+                prev_date_obj = date.fromisoformat(str(previous_context["journeyDate"]))
+            except ValueError:
+                prev_date_obj = None
+        parsed_date, date_explicit = extract_date_from_prompt(trimmed, now, prev_date_obj)
+        journey_date = parsed_date or (
+            str(previous_context["journeyDate"])
+            if previous_context and previous_context.get("journeyDate") and not from_query and not to_query
+            else tomorrow_iso
+        )
+        if journey_date < today_iso:
+            journey_date = today_iso
+
+        # 3. Classes
+        classes = extract_classes_from_prompt(trimmed)
+        if not classes:
+            if previous_context and previous_context.get("travelClasses") and not from_query and not to_query:
+                classes = [str(c).upper() for c in previous_context["travelClasses"] if str(c).upper() in VALID_CLASSES]
+            if not classes:
+                classes = ["SL", "3A", "2A"]
+
+        # 4. Trained ML intent classifiers (single shared TF-IDF transform) + deterministic guardrails
+        X_prompt = (
+            self.intent_vectorizer_.transform([norm_prompt])
+            if self.intent_vectorizer_ is not None
+            else None
+        )
+        only_avail_ml = False
+        only_avail_prob = 0.5
+        if X_prompt is not None and self.only_available_clf_ is not None:
+            proba = self.only_available_clf_.predict_proba(X_prompt)[0]
+            pos_idx = list(self.only_available_clf_.classes_).index(1)
+            only_avail_prob = float(proba[pos_idx])
+            only_avail_ml = only_avail_prob >= 0.55
+
+        explicit_all = bool(
+            re.search(r"\b(all trains?|sab dikhao|sabhi|show all|including wl|wl bhi|waitlist bhi)\b", norm_prompt)
+        )
+        explicit_confirm = any(_token_looks_like_confirm(t) for t in low_tokens)
+        if explicit_all:
+            only_available = False
+        elif explicit_confirm:
+            only_available = True
+        else:
+            only_available = only_avail_ml
+
+        # Quota
+        quota = "GN"
+        if re.search(r"\b(premium\s*tatkal|pt)\b", norm_prompt):
+            quota = "PT"
+        elif re.search(r"\b(tatkal|tatkl|tq|तत्काल)\b", norm_prompt):
+            quota = "TQ"
+        elif re.search(r"\b(ladies|ld|लेडीज)\b", norm_prompt):
+            quota = "LD"
+        elif re.search(r"\b(senior|lower\s*berth\s*quota|ss)\b", norm_prompt):
+            quota = "SS"
+        elif X_prompt is not None and self.quota_clf_ is not None:
+            q_probs = self.quota_clf_.predict_proba(X_prompt)[0]
+            q_best_idx = int(np.argmax(q_probs))
+            if float(q_probs[q_best_idx]) >= 0.65:
+                quota = str(self.quota_clf_.classes_[q_best_idx])
+
+        # Time of Day
+        time_of_day = "ANY"
+        if X_prompt is not None and self.time_of_day_clf_ is not None:
+            td_probs = self.time_of_day_clf_.predict_proba(X_prompt)[0]
+            td_idx = int(np.argmax(td_probs))
+            if float(td_probs[td_idx]) >= 0.58:
+                time_of_day = str(self.time_of_day_clf_.classes_[td_idx])
+
+        # Sort By
+        sort_by = "AVAILABILITY"
+        if X_prompt is not None and self.sort_by_clf_ is not None:
+            sb_probs = self.sort_by_clf_.predict_proba(X_prompt)[0]
+            sb_idx = int(np.argmax(sb_probs))
+            if float(sb_probs[sb_idx]) >= 0.60:
+                sort_by = str(self.sort_by_clf_.classes_[sb_idx])
+
+        # Wants nearby/connecting alternatives explicitly
+        wants_alternatives = bool(
+            re.search(
+                r"\b(nearby|near\s*by|paas|alternate|alternative|connecting|connect|jugaad|jugad|split|change\s*train|via|नजदीकी|कनेक्टिंग)\b",
+                norm_prompt,
+            )
+        )
+        if not wants_alternatives and X_prompt is not None and self.want_alt_clf_ is not None:
+            wa_probs = self.want_alt_clf_.predict_proba(X_prompt)[0]
+            pos_i = list(self.want_alt_clf_.classes_).index(1)
+            wants_alternatives = float(wa_probs[pos_i]) >= 0.65
+
+        # Train number & name hint
+        train_no_m = re.search(r"\b(\d{5})\b", trimmed)
+        train_number = train_no_m.group(1) if train_no_m else None
+        train_name_hint = next((h for h in _TRAIN_HINTS if h in norm_prompt), None)
+
+        # Passengers & contact PII
+        passengers, customer_mobile, customer_email = extract_passengers_and_contact(trimmed)
+
+        # 5. Geo Nearby Stations & Corridor Connecting Hubs
+        nearby_from: list[dict[str, Any]] = []
+        nearby_to: list[dict[str, Any]] = []
+        corridor_hubs: list[dict[str, Any]] = []
+
+        from_code = from_st.code if from_st else None
+        to_code = to_st.code if to_st else None
+        if from_code and to_code and from_code == to_code:
+            # Guard against resolving both sides to the exact same station
+            to_code = None
+            to_st = None
+            to_score = 0.0
+
+        if from_code:
+            nearby_from = self.station_index.find_nearby_stations(
+                from_code,
+                radius_km=nearby_radius_km,
+                limit=nearby_limit,
+                exclude_codes={to_code} if to_code else None,
+            )
+        if to_code:
+            nearby_to = self.station_index.find_nearby_stations(
+                to_code,
+                radius_km=nearby_radius_km,
+                limit=nearby_limit,
+                exclude_codes={from_code} if from_code else None,
+            )
+        if from_code and to_code:
+            corridor_hubs = self.station_index.find_corridor_hubs(
+                from_code,
+                to_code,
+                limit=corridor_hub_limit,
+            )
+
+        # 6. Overall calibrated confidence score
+        if from_code and to_code:
+            confidence = round(
+                min(0.99, 0.35 * from_score + 0.35 * to_score + 0.30 * slot_conf),
+                4,
+            )
+            # Lower confidence if multiline WhatsApp passenger prose has unparsed names
+            if "\n" in trimmed and not passengers:
+                confidence = min(confidence, 0.55)
+        else:
+            confidence = round(0.25 * max(from_score, to_score), 4)
+
+        missing_info: str | None = None
+        if not from_code and not from_clean:
+            missing_info = 'Please mention both origin and destination cities or station codes (e.g. "Delhi se Mumbai kal 3A").'
+        elif not to_code and not to_clean:
+            missing_info = "Please mention destination city or station code."
+
+        assistant_summary = (
+            f"Searching {'/'.join(classes)} trains from {from_code or from_clean or '?'} "
+            f"to {to_code or to_clean or '?'} on {journey_date}."
+        )
+
+        return {
+            "fromQuery": from_clean or from_query,
+            "fromStationCode": from_code,
+            "fromStationName": from_st.full_name if from_st else None,
+            "toQuery": to_clean or to_query,
+            "toStationCode": to_code,
+            "toStationName": to_st.full_name if to_st else None,
+            "journeyDate": journey_date,
+            "dateExplicit": date_explicit,
+            "travelClasses": classes,
+            "quota": quota,
+            "onlyAvailable": only_available,
+            "timeOfDay": time_of_day,
+            "sortBy": sort_by,
+            "trainNumber": train_number,
+            "trainNameHint": train_name_hint,
+            "passengers": passengers,
+            "customerMobile": customer_mobile,
+            "customerEmail": customer_email,
+            "assistantSummary": assistant_summary,
+            "missingInfo": missing_info,
+            "wantsAlternatives": wants_alternatives,
+            "language": language,
+            "confidence": confidence,
+            "nearbyFromStations": nearby_from,
+            "nearbyToStations": nearby_to,
+            "corridorHubs": corridor_hubs,
+        }

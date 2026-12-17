@@ -1,15 +1,20 @@
 import hmac
 import logging
+import os
 import time
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from typing import Annotated
 from zoneinfo import ZoneInfo
 
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+
 import pandas as pd
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 
-from app.config import API_KEY, APP_ENV, MODEL_PATH
+from app.config import API_KEY, APP_ENV, MODEL_PATH, SEARCH_MODEL_PATH
 from app.converter import convert_prediction_fields, is_closed_booking_status
 from app.features import (
     availability_request_to_features,
@@ -26,7 +31,14 @@ from app.schemas import (
     ModelReloadResponse,
     PredictionRequest,
     PredictionResponse,
+    SearchModelInfoResponse,
+    SearchParseRequest,
+    SearchParseResponse,
+    SearchRecommendRequest,
+    SearchRecommendResponse,
 )
+from app.search_recommender import build_smart_recommendations
+from app.search_store import SearchModelStore
 
 
 logging.basicConfig(level=logging.INFO)
@@ -43,24 +55,28 @@ def _ensure_valid_observation_window(journey_date: date, observed_at: datetime) 
 def create_app(
     model_store: ModelStore | None = None,
     api_key: str | None = None,
+    search_model_store: SearchModelStore | None = None,
 ) -> FastAPI:
     store = model_store or ModelStore(MODEL_PATH)
+    search_store = search_model_store or SearchModelStore(SEARCH_MODEL_PATH)
     configured_api_key = API_KEY if api_key is None else api_key
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         store.load()
+        search_store.load()
         yield
 
     application = FastAPI(
         title="Rail Confirmation Probability API",
         description="Estimates the chance that every passenger on a booking is fully confirmed.",
-        version="1.2.0",
+        version="1.3.0",
         docs_url="/docs" if APP_ENV != "production" else None,
         redoc_url=None,
         lifespan=lifespan,
     )
     application.state.model_store = store
+    application.state.search_model_store = search_store
 
     async def require_api_key(
         x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
@@ -316,6 +332,94 @@ def create_app(
             model_version=version,
             prediction_generated_at=generated_at,
         )
+
+    @application.get(
+        "/v1/search/model/info",
+        response_model=SearchModelInfoResponse,
+        tags=["search"],
+        dependencies=[Depends(require_api_key)],
+    )
+    def search_model_info(request: Request) -> SearchModelInfoResponse:
+        s_store: SearchModelStore = request.app.state.search_model_store
+        return SearchModelInfoResponse(**s_store.metadata())
+
+    @application.post(
+        "/v1/search/model/reload",
+        response_model=ModelReloadResponse,
+        tags=["search"],
+        dependencies=[Depends(require_api_key)],
+    )
+    def reload_search_model(request: Request) -> ModelReloadResponse:
+        s_store: SearchModelStore = request.app.state.search_model_store
+        reloaded = bool(s_store.reload_if_needed(force=True))
+        return ModelReloadResponse(
+            reloaded=reloaded,
+            ready=bool(s_store.ready),
+            model_version=s_store.model_version,
+        )
+
+    @application.post(
+        "/v1/search/parse",
+        response_model=SearchParseResponse,
+        tags=["search"],
+        dependencies=[Depends(require_api_key)],
+    )
+    def parse_search_prompt(
+        payload: SearchParseRequest,
+        request: Request,
+    ) -> SearchParseResponse:
+        s_store: SearchModelStore = request.app.state.search_model_store
+        if not s_store.ready:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="No trained search NLU model is loaded",
+            )
+        prev_ctx = (
+            payload.previousContext.model_dump(exclude_none=True)
+            if payload.previousContext
+            else None
+        )
+        parsed = s_store.parse(
+            payload.prompt,
+            previous_context=prev_ctx,
+            nearby_radius_km=payload.nearbyRadiusKm,
+            nearby_limit=payload.nearbyLimit,
+            corridor_hub_limit=payload.corridorHubLimit,
+        )
+        return SearchParseResponse(**parsed)
+
+    @application.post(
+        "/v1/search/recommend",
+        response_model=SearchRecommendResponse,
+        tags=["search"],
+        dependencies=[Depends(require_api_key)],
+    )
+    def recommend_search_alternatives(
+        payload: SearchRecommendRequest,
+        request: Request,
+    ) -> SearchRecommendResponse:
+        m_store: ModelStore = request.app.state.model_store
+        result = build_smart_recommendations(
+            from_station=payload.fromStation.strip().upper(),
+            to_station=payload.toStation.strip().upper(),
+            journey_date=payload.journeyDate,
+            quota=payload.quota.strip().upper(),
+            passenger_count=payload.passengerCount,
+            language=payload.language.strip().lower(),
+            direct_candidates=[c.model_dump() for c in payload.directCandidates],
+            nearby_candidates=[c.model_dump() for c in payload.nearbyCandidates],
+            connecting_leg1_candidates=[
+                c.model_dump() for c in payload.connectingLeg1Candidates
+            ],
+            connecting_leg2_candidates=[
+                c.model_dump() for c in payload.connectingLeg2Candidates
+            ],
+            model_store=m_store if m_store.ready else None,
+            min_transfer_minutes=payload.minTransferMinutes,
+            max_transfer_minutes=payload.maxTransferMinutes,
+            max_recommendations=payload.maxRecommendations,
+        )
+        return SearchRecommendResponse(**result)
 
     return application
 

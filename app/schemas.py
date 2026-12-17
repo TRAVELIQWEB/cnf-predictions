@@ -111,3 +111,136 @@ class ModelReloadResponse(BaseModel):
     reloaded: bool
     ready: bool
     model_version: str | None = None
+
+
+class SearchPreviousContext(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    fromStation: str | None = None
+    toStation: str | None = None
+    journeyDate: str | None = None
+    travelClasses: list[str] | None = None
+    quota: str | None = None
+    onlyAvailable: bool | None = None
+    timeOfDay: str | None = None
+    sortBy: str | None = None
+
+
+class SearchParseRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    prompt: Annotated[str, Field(min_length=1, max_length=600)]
+    previousContext: SearchPreviousContext | None = None
+    nearbyRadiusKm: Annotated[float, Field(ge=5.0, le=200.0)] = 65.0
+    nearbyLimit: Annotated[int, Field(ge=0, le=10)] = 5
+    corridorHubLimit: Annotated[int, Field(ge=0, le=6)] = 3
+
+
+class SearchNearbyStation(BaseModel):
+    stationCode: str
+    stationName: str
+    stationNameHi: str | None = None
+    state: str | None = None
+    distanceKm: float
+    isMajor: bool = False
+
+
+class SearchCorridorHub(BaseModel):
+    stationCode: str
+    stationName: str
+    stationNameHi: str | None = None
+    state: str | None = None
+    leg1Km: float
+    leg2Km: float
+    detourKm: float
+    isMajor: bool = False
+
+
+class SearchParsedPassenger(BaseModel):
+    name: str
+    age: int | None = None
+    gender: str = ""
+    berthPreference: str = ""
+
+
+class SearchParseResponse(BaseModel):
+    fromQuery: str
+    fromStationCode: str | None = None
+    fromStationName: str | None = None
+    toQuery: str
+    toStationCode: str | None = None
+    toStationName: str | None = None
+    journeyDate: str
+    dateExplicit: bool = False
+    travelClasses: list[str]
+    quota: str
+    onlyAvailable: bool
+    timeOfDay: str
+    sortBy: str
+    trainNumber: str | None = None
+    trainNameHint: str | None = None
+    passengers: list[SearchParsedPassenger] = Field(default_factory=list)
+    customerMobile: str | None = None
+    customerEmail: str | None = None
+    assistantSummary: str
+    missingInfo: str | None = None
+    wantsAlternatives: bool = False
+    language: str = "en"
+    confidence: float
+    nearbyFromStations: list[SearchNearbyStation] = Field(default_factory=list)
+    nearbyToStations: list[SearchNearbyStation] = Field(default_factory=list)
+    corridorHubs: list[SearchCorridorHub] = Field(default_factory=list)
+    modelVersion: str | None = None
+
+
+class SearchCandidateTrain(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    trainNumber: Annotated[str, Field(min_length=1, max_length=8)]
+    trainName: str = ""
+    fromStation: Annotated[str, Field(min_length=1, max_length=10)]
+    toStation: Annotated[str, Field(min_length=1, max_length=10)]
+    travelClass: Annotated[str, Field(min_length=1, max_length=12)]
+    quota: str | None = None
+    status: str | None = None
+    departureTime: str | None = None
+    arrivalTime: str | None = None
+    duration: str | None = None
+    fare: float | str | None = None
+    distanceKm: float | None = None
+    nearbySide: str | None = None
+    hubStationName: str | None = None
+
+
+class SearchRecommendRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    fromStation: Annotated[str, Field(min_length=1, max_length=10)]
+    toStation: Annotated[str, Field(min_length=1, max_length=10)]
+    journeyDate: date
+    quota: str = "GN"
+    passengerCount: Annotated[int, Field(ge=1, le=12)] = 1
+    language: str = "hinglish"
+    directCandidates: list[SearchCandidateTrain] = Field(default_factory=list)
+    nearbyCandidates: list[SearchCandidateTrain] = Field(default_factory=list)
+    connectingLeg1Candidates: list[SearchCandidateTrain] = Field(default_factory=list)
+    connectingLeg2Candidates: list[SearchCandidateTrain] = Field(default_factory=list)
+    minTransferMinutes: Annotated[int, Field(ge=15, le=240)] = 45
+    maxTransferMinutes: Annotated[int, Field(ge=60, le=720)] = 360
+    maxRecommendations: Annotated[int, Field(ge=1, le=10)] = 5
+
+
+class SearchRecommendResponse(BaseModel):
+    bestDirect: dict[str, Any] | None = None
+    nearbyOptions: list[dict[str, Any]] = Field(default_factory=list)
+    connectingOptions: list[dict[str, Any]] = Field(default_factory=list)
+    recommendations: list[dict[str, Any]] = Field(default_factory=list)
+    advice: str | None = None
+
+
+class SearchModelInfoResponse(BaseModel):
+    ready: bool
+    model_version: str | None = None
+    trained_at: str | None = None
+    station_count: int | None = None
+    metrics: dict[str, Any] = Field(default_factory=dict)
