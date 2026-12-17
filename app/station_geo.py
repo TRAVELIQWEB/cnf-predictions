@@ -228,11 +228,14 @@ _CODE_ALIAS_REMAP: dict[str, str] = {
 }
 
 
+_DEVANAGARI_DIGITS_TABLE = str.maketrans("०१२३४५६७८९", "0123456789")
+
+
 def normalize_text(text: str) -> str:
-    """Normalize English/Hinglish/Devanagari text for matching while preserving Devanagari."""
+    """Normalize English/Hinglish/Devanagari (Hindi + Marathi) text while preserving Devanagari."""
     if not text:
         return ""
-    s = unicodedata.normalize("NFKC", str(text)).strip().lower()
+    s = unicodedata.normalize("NFKC", str(text)).translate(_DEVANAGARI_DIGITS_TABLE).strip().lower()
     # Keep ASCII letters/digits, Devanagari (\u0900-\u097F), and spaces
     s = re.sub(r"[^\w\s\u0900-\u097F]", " ", s)
     s = re.sub(r"\s+", " ", s).strip()

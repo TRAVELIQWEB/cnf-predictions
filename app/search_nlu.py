@@ -28,9 +28,9 @@ VALID_QUOTAS = ("GN", "TQ", "PT", "LD", "SS", "HP", "DP")
 VALID_TIMES = ("ANY", "MORNING", "AFTERNOON", "EVENING", "NIGHT")
 VALID_SORTS = ("AVAILABILITY", "FASTEST", "EARLIEST", "CHEAPEST")
 
-_FROM_MARKERS = frozenset({"from", "frm", "se", "से"})
-_TO_MARKERS = frozenset({"to", "tak", "tk", "for", "->", "→", "तक", "को", "जाना", "jana", "jaana", "ke", "liye"})
-_ROUTE_CONNECTORS = frozenset({"se", "to", "->", "→", "से", "तक"})
+_FROM_MARKERS = frozenset({"from", "frm", "se", "से", "पासून", "pasun", "thi", "थी"})
+_TO_MARKERS = frozenset({"to", "tak", "tk", "for", "->", "→", "तक", "को", "जाना", "jana", "jaana", "ke", "liye", "ते", "पर्यंत", "te"})
+_ROUTE_CONNECTORS = frozenset({"se", "to", "->", "→", "से", "तक", "ते", "पासून", "te"})
 _STOP_WORDS = frozenset(
     {
         "train", "trains", "trn", "gadi", "gaadi", "rail", "ticket", "tickets", "tkt",
@@ -50,8 +50,9 @@ _STOP_WORDS = frozenset(
         "1a", "1ac", "first", "1st", "cc", "chair", "car", "ec", "executive", "2s", "sitting", "एसी",
         "tatkal", "tatkl", "tq", "premium", "pt", "ladies", "ld", "senior", "ss", "general", "gn", "तत्काल", "लेडीज",
         "today", "aaj", "aj", "आज",
-        "tomorrow", "towmrow", "tommorow", "tomorow", "tommrow", "tmrw", "tmr", "kal", "kl", "कल",
-        "parso", "parson", "prso", "परसों", "परसो", "narso", "tarso", "नरसों",
+        "tomorrow", "towmrow", "tommorow", "tomorow", "tommrow", "tmrw", "tmr", "kal", "kl", "कल", "उद्या", "udya",
+        "parso", "parson", "prso", "परसों", "परसो", "परवा", "parva", "narso", "tarso", "नरसों",
+        "ते", "पासून", "पर्यंत", "गाडी", "तिकीट", "फक्त", "स्लिपर", "कन्फर्म",
         "day", "after", "next", "agla", "agle", "prev", "previous", "pichla", "din", "date", "tarikh", "तारीख",
         "morning", "mrng", "subah", "subha", "savere", "सुबह",
         "afternoon", "dopahar", "dopehar", "दोपहर",
@@ -72,18 +73,18 @@ _STOP_WORDS = frozenset(
 )
 
 _MONTH_MAP: dict[str, int] = {
-    "jan": 1, "january": 1, "जनवरी": 1,
-    "feb": 2, "february": 2, "फरवरी": 2,
+    "jan": 1, "january": 1, "जनवरी": 1, "जानेवारी": 1,
+    "feb": 2, "february": 2, "फरवरी": 2, "फेब्रुवारी": 2,
     "mar": 3, "march": 3, "मार्च": 3,
-    "apr": 4, "april": 4, "अप्रैल": 4,
-    "may": 5, "मई": 5,
+    "apr": 4, "april": 4, "अप्रैल": 4, "एप्रिल": 4,
+    "may": 5, "मई": 5, "मे": 5,
     "jun": 6, "june": 6, "जून": 6,
-    "jul": 7, "july": 7, "जुलाई": 7,
-    "aug": 8, "august": 8, "अगस्त": 8,
-    "sep": 9, "sept": 9, "september": 9, "सितंबर": 9,
-    "oct": 10, "october": 10, "अक्टूबर": 10,
-    "nov": 11, "november": 11, "नवंबर": 11,
-    "dec": 12, "december": 12, "दिसंबर": 12,
+    "jul": 7, "july": 7, "जुलाई": 7, "जुलै": 7,
+    "aug": 8, "august": 8, "अगस्त": 8, "ऑगस्ट": 8,
+    "sep": 9, "sept": 9, "september": 9, "सितंबर": 9, "सप्टेंबर": 9,
+    "oct": 10, "october": 10, "अक्टूबर": 10, "ऑक्टोबर": 10,
+    "nov": 11, "november": 11, "नवंबर": 11, "नोव्हेंबर": 11,
+    "dec": 12, "december": 12, "दिसंबर": 12, "डिसेंबर": 12,
 }
 
 _WEEKDAY_MAP: dict[str, int] = {
@@ -146,8 +147,12 @@ _HINGLISH_WORDS = frozenset(
 )
 
 
+_DEVANAGARI_DIGITS_MAP = str.maketrans("०१२३४५६७८९", "0123456789")
+
+
 def tokenize_prompt(prompt: str) -> list[str]:
-    cleaned = _EMAIL_RE.sub(" ", prompt)
+    cleaned = prompt.translate(_DEVANAGARI_DIGITS_MAP)
+    cleaned = _EMAIL_RE.sub(" ", cleaned)
     cleaned = _MOBILE_RE.sub(" ", cleaned)
     return _TOKEN_RE.findall(cleaned)
 
@@ -331,9 +336,9 @@ def extract_date_from_prompt(
                 except ValueError:
                     pass
 
-    # 4. Relative Hindi/Hinglish/English words (including typos like towmrow, tommorow, tmrw)
+    # 4. Relative Hindi/Marathi/Hinglish/English words (including typos like towmrow, tommorow, tmrw)
     if "day after tomorrow" in lower or any(
-        t in {"parso", "parson", "prso", "परसों", "परसो"} for t in low_tokens
+        t in {"parso", "parson", "prso", "परसों", "परसो", "परवा", "parva"} for t in low_tokens
     ):
         return (today + timedelta(days=2)).isoformat(), True
     if any(t in {"narso", "tarso", "नरसों"} for t in low_tokens):
@@ -343,7 +348,7 @@ def extract_date_from_prompt(
     ):
         return today.isoformat(), True
     if (
-        any(t in {"kal", "kl", "tomorrow", "tmrw", "tmr", "tomo", "कल"} for t in low_tokens)
+        any(t in {"kal", "kl", "tomorrow", "tmrw", "tmr", "tomo", "कल", "उद्या", "udya"} for t in low_tokens)
         or any(_fuzzy_in_set(t, ("tomorrow", "tommorow", "tomorow"), 0.70) for t in low_tokens)
     ):
         return (today + timedelta(days=1)).isoformat(), True
@@ -382,7 +387,7 @@ def extract_classes_from_prompt(prompt: str) -> list[str]:
 
     classes: list[str] = []
     if (
-        any(t in {"sleeper", "sliper", "sleper", "slpr", "sl", "स्लीपर"} for t in tokens)
+        any(t in {"sleeper", "sliper", "sleper", "slpr", "sl", "स्लीपर", "स्लिपर"} for t in tokens)
         or any(_fuzzy_in_set(t, ("sleeper",), 0.74) for t in tokens)
     ):
         classes.append("SL")
@@ -629,39 +634,37 @@ class RailSearchNLUModel:
                 to_tokens.append(tok)
                 to_confs.append(conf)
 
-        # Fallback: if slot tagger missed one side around an explicit connector ("se" / "to" / "->" / "से")
+        # Fallback: if slot tagger missed one side (or mis-tagged both sides to same slot around an explicit connector like "से" / "ते" / "se" / "to")
         if not from_tokens or not to_tokens:
             conn_idx = next(
                 (i for i, t in enumerate(tokens) if t.lower() in _ROUTE_CONNECTORS),
                 None,
             )
             if conn_idx is not None:
-                if not from_tokens:
-                    left_cand: list[str] = []
-                    for j in range(conn_idx - 1, max(-1, conn_idx - 4), -1):
-                        if tokens[j].lower() in _STOP_WORDS or _token_looks_like_date(tokens[j]) or _token_looks_like_class(tokens[j]):
-                            if left_cand:
-                                break
-                            continue
-                        left_cand.insert(0, tokens[j])
-                        if len(left_cand) >= 2:
+                # Re-split cleanly around connector when one side is missing
+                left_cand: list[str] = []
+                for j in range(conn_idx - 1, max(-1, conn_idx - 4), -1):
+                    if tokens[j].lower() in _STOP_WORDS or _token_looks_like_date(tokens[j]) or _token_looks_like_class(tokens[j]):
+                        if left_cand:
                             break
-                    if left_cand:
-                        from_tokens = left_cand
-                        from_confs = [0.75] * len(left_cand)
-                if not to_tokens:
-                    right_cand: list[str] = []
-                    for j in range(conn_idx + 1, min(len(tokens), conn_idx + 4)):
-                        if tokens[j].lower() in _STOP_WORDS or _token_looks_like_date(tokens[j]) or _token_looks_like_class(tokens[j]):
-                            if right_cand:
-                                break
-                            continue
-                        right_cand.append(tokens[j])
-                        if len(right_cand) >= 2:
+                        continue
+                    left_cand.insert(0, tokens[j])
+                    if len(left_cand) >= 2:
+                        break
+                right_cand: list[str] = []
+                for j in range(conn_idx + 1, min(len(tokens), conn_idx + 4)):
+                    if tokens[j].lower() in _STOP_WORDS or _token_looks_like_date(tokens[j]) or _token_looks_like_class(tokens[j]):
+                        if right_cand:
                             break
-                    if right_cand:
-                        to_tokens = right_cand
-                        to_confs = [0.75] * len(right_cand)
+                        continue
+                    right_cand.append(tokens[j])
+                    if len(right_cand) >= 2:
+                        break
+                if left_cand and right_cand:
+                    from_tokens = left_cand
+                    to_tokens = right_cand
+                    from_confs = [0.85] * len(left_cand)
+                    to_confs = [0.85] * len(right_cand)
 
         from_query = " ".join(from_tokens).strip()
         to_query = " ".join(to_tokens).strip()
