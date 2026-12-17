@@ -925,10 +925,10 @@ class RailSearchNLUModel:
             if float(sb_probs[sb_idx]) >= 0.60:
                 sort_by = str(self.sort_by_clf_.classes_[sb_idx])
 
-        # Wants nearby/connecting alternatives explicitly
+        # Wants nearby/connecting/split alternatives explicitly
         wants_alternatives = bool(
             re.search(
-                r"\b(nearby|near\s*by|paas|alternate|alternative|connecting|connect|jugaad|jugad|split|change\s*train|via|नजदीकी|कनेक्टिंग)\b",
+                r"\b(nearby|near\s*by|paas|alternate|alternative|connecting|connect|jugaad|jugad|split|2\s*pnr|break\s*journey|tod\s*ke|change\s*train|via|नजदीकी|कनेक्टिंग|स्प्लिट|जुगाड़)\b",
                 norm_prompt,
             )
         )

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import pandas as pd
@@ -77,6 +77,25 @@ def _status_category(raw_status: str | None) -> str:
     return "NO_DATA"
 
 
+def _parse_candidate_journey_date(item: dict[str, Any], default_date: date) -> date:
+    raw = item.get("journeyDate")
+    if isinstance(raw, date):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        txt = raw.strip()
+        try:
+            if len(txt) == 10 and txt[4] == "-":
+                return date.fromisoformat(txt)
+            if len(txt) == 8 and txt.isdigit():
+                return date(int(txt[0:4]), int(txt[4:6]), int(txt[6:8]))
+        except ValueError:
+            pass
+    offset = int(item.get("dayOffset") or 0)
+    if offset > 0:
+        return default_date + timedelta(days=offset)
+    return default_date
+
+
 def _score_train_candidates(
     candidates: list[dict[str, Any]],
     *,
@@ -94,8 +113,11 @@ def _score_train_candidates(
     for idx, item in enumerate(candidates):
         raw_status = str(item.get("status") or "").strip()
         cat = _status_category(raw_status)
+        cand_date = _parse_candidate_journey_date(item, journey_date)
         entry = {
             **item,
+            "resolvedJourneyDate": cand_date.isoformat(),
+            "resolvedJourneyDateCompact": cand_date.strftime("%Y%m%d"),
             "statusCategory": cat,
             "confirmationProbability": 0.0,
             "confirmationPercentage": 0,
@@ -114,7 +136,7 @@ def _score_train_candidates(
                     travel_class=str(item["travelClass"]),
                     quota=str(item.get("quota") or quota or "GN"),
                     current_status=raw_status,
-                    journey_date=journey_date,
+                    journey_date=cand_date,
                     observed_at=now_utc,
                     passenger_count=passenger_count,
                 )
@@ -169,12 +191,13 @@ def build_smart_recommendations(
     connecting_leg1_candidates: list[dict[str, Any]],
     connecting_leg2_candidates: list[dict[str, Any]],
     model_store: ModelStore | None,
+    split_candidates: list[dict[str, Any]] | None = None,
     min_transfer_minutes: int = 45,
     max_transfer_minutes: int = 360,
     max_recommendations: int = 6,
 ) -> dict[str, Any]:
-    """Score direct, nearby-station, and 1-stop connecting train options (including schedule-verified
-    NO_DATA options so users can 1-click Check Live Seat even when cache is cold)."""
+    """Score direct, nearby-station, same-train 2-PNR split, and 1-stop connecting train options
+    (including schedule-verified NO_DATA options so users can 1-click Check Live Seat)."""
     direct_scored = _score_train_candidates(
         direct_candidates,
         journey_date=journey_date,
@@ -366,8 +389,25 @@ def build_smart_recommendations(
             except (TypeError, ValueError):
                 total_fare = None
 
+            l1_dep = _parse_hhmm_minutes(l1.get("departureTime"))
+            l1_day_offset = int(l1.get("dayOffset") or 0)
+            if l1_day_offset == 0 and l1_dep is not None and l1_arr is not None and l1_dur >= 0:
+                l1_arrival_day_offset = (l1_dep + l1_dur) // 1440 if l1_dur > 0 else (1 if l1_arr < l1_dep else 0)
+            else:
+                l1_arrival_day_offset = l1_day_offset
+            l2_day_offset = int(l2.get("dayOffset") or 0)
+            if l2_day_offset == 0 and l1_arr is not None and l2_dep is not None:
+                l2_day_offset = l1_arrival_day_offset + (1 if l2_dep < l1_arr else 0)
+            l1_date = _parse_candidate_journey_date(l1, journey_date)
+            l2_date = (
+                _parse_candidate_journey_date(l2, journey_date)
+                if l2.get("journeyDate")
+                else journey_date + timedelta(days=l2_day_offset)
+            )
+
             conn_item = {
                 "type": "CONNECTING_TRAIN",
+                "splitType": "CONNECTING_TRAIN",
                 "hubStation": hub,
                 "hubStationName": l1.get("hubStationName") or hub,
                 "bothAvailable": both_available,
@@ -394,6 +434,9 @@ def build_smart_recommendations(
                     "arrivalTime": l1.get("arrivalTime"),
                     "duration": l1.get("duration"),
                     "fare": l1.get("fare"),
+                    "journeyDate": l1_date.isoformat(),
+                    "journeyDateCompact": l1_date.strftime("%Y%m%d"),
+                    "dayOffset": 0,
                 },
                 "leg2": {
                     "trainNumber": str(l2["trainNumber"]),
@@ -408,6 +451,9 @@ def build_smart_recommendations(
                     "arrivalTime": l2.get("arrivalTime"),
                     "duration": l2.get("duration"),
                     "fare": l2.get("fare"),
+                    "journeyDate": l2_date.isoformat(),
+                    "journeyDateCompact": l2_date.strftime("%Y%m%d"),
+                    "dayOffset": max(0, (l2_date - journey_date).days),
                 },
             }
 
@@ -448,8 +494,204 @@ def build_smart_recommendations(
         if len(connecting_recs) >= max_recommendations:
             break
 
+    # 3. Score Same-Train 2-PNR Split Pairs (Stay on same train, switch seat at intermediate junction)
+    same_train_verified: list[dict[str, Any]] = []
+    same_train_unchecked: list[dict[str, Any]] = []
+    raw_splits = split_candidates or []
+    if raw_splits:
+        flat_legs: list[dict[str, Any]] = []
+        for sp in raw_splits:
+            flat_legs.append(sp["leg1"])
+            flat_legs.append(sp["leg2"])
+        scored_split_legs = _score_train_candidates(
+            flat_legs,
+            journey_date=journey_date,
+            quota=quota,
+            passenger_count=passenger_count,
+            model_store=model_store,
+        )
+        seen_same_split: set[tuple[str, str, str, str, str]] = set()
+        for idx, sp in enumerate(raw_splits):
+            l1 = scored_split_legs[idx * 2]
+            l2 = scored_split_legs[idx * 2 + 1]
+            if l1["statusCategory"] == "REGRET" or l2["statusCategory"] == "REGRET":
+                continue
+
+            hub = str(sp.get("hubStation") or l1.get("toStation") or "").strip().upper()
+            hub_name = str(sp.get("hubStationName") or hub).strip() or hub
+            split_type = str(sp.get("splitType") or "SAME_TRAIN_SPLIT").strip().upper()
+            is_same_train = (
+                split_type == "SAME_TRAIN_SPLIT"
+                or str(l1["trainNumber"]) == str(l2["trainNumber"])
+            )
+            if is_same_train:
+                split_type = "SAME_TRAIN_SPLIT"
+
+            skey = (
+                split_type,
+                hub,
+                str(l1["trainNumber"]),
+                str(l1["travelClass"]),
+                str(l2["travelClass"]),
+            )
+            if skey in seen_same_split:
+                continue
+            seen_same_split.add(skey)
+
+            l1_has_status = l1["statusCategory"] != "NO_DATA"
+            l2_has_status = l2["statusCategory"] != "NO_DATA"
+            both_available = (
+                l1["statusCategory"] == "AVAILABLE"
+                and l2["statusCategory"] == "AVAILABLE"
+            )
+            needs_live = not (l1_has_status and l2_has_status)
+            if l1_has_status and l2_has_status:
+                combined_prob = round(
+                    float(l1["confirmationProbability"])
+                    * float(l2["confirmationProbability"]),
+                    4,
+                )
+            else:
+                combined_prob = 0.0
+
+            halt_mins = sp.get("transferWaitMinutes")
+            if halt_mins is None:
+                l1_arr = _parse_hhmm_minutes(l1.get("arrivalTime"))
+                l2_dep = _parse_hhmm_minutes(l2.get("departureTime"))
+                if l1_arr is not None and l2_dep is not None:
+                    halt_mins = (l2_dep - l1_arr) % 1440
+                    if halt_mins > 120 and is_same_train:
+                        halt_mins = 5
+                else:
+                    halt_mins = 5 if is_same_train else 60
+            halt_mins = max(0, int(halt_mins))
+
+            l1_dur = _parse_duration_minutes(l1.get("duration")) or 0
+            l2_dur = _parse_duration_minutes(l2.get("duration")) or 0
+            total_dur_mins = (
+                l1_dur + halt_mins + l2_dur if (l1_dur and l2_dur) else None
+            )
+
+            total_fare: float | None = None
+            try:
+                f1 = float(l1["fare"]) if l1.get("fare") not in (None, "") else None
+                f2 = float(l2["fare"]) if l2.get("fare") not in (None, "") else None
+                if f1 is not None and f2 is not None:
+                    total_fare = round(f1 + f2, 2)
+            except (TypeError, ValueError):
+                total_fare = None
+
+            l1_date = _parse_candidate_journey_date(l1, journey_date)
+            l2_date = _parse_candidate_journey_date(l2, journey_date)
+            l2_day_offset = max(0, (l2_date - journey_date).days)
+
+            split_item = {
+                "type": split_type,
+                "splitType": split_type,
+                "hubStation": hub,
+                "hubStationName": hub_name,
+                "bothAvailable": both_available,
+                "needsLiveCheck": needs_live,
+                "confirmationProbability": combined_prob,
+                "confirmationPercentage": int(round(combined_prob * 100)),
+                "transferWaitMinutes": halt_mins,
+                "transferWaitText": (
+                    f"{halt_mins}m halt · Same Train"
+                    if is_same_train
+                    else _format_minutes_hm(halt_mins)
+                ),
+                "totalDurationMinutes": total_dur_mins,
+                "totalDurationText": _format_minutes_hm(total_dur_mins)
+                if total_dur_mins
+                else None,
+                "totalFare": total_fare,
+                "leg1": {
+                    "trainNumber": str(l1["trainNumber"]),
+                    "trainName": str(l1.get("trainName") or ""),
+                    "fromStation": str(l1["fromStation"]),
+                    "toStation": hub,
+                    "travelClass": str(l1["travelClass"]),
+                    "status": l1.get("status"),
+                    "statusCategory": l1["statusCategory"],
+                    "confirmationPercentage": l1["confirmationPercentage"],
+                    "departureTime": l1.get("departureTime"),
+                    "arrivalTime": l1.get("arrivalTime"),
+                    "duration": l1.get("duration"),
+                    "fare": l1.get("fare"),
+                    "journeyDate": l1_date.isoformat(),
+                    "journeyDateCompact": l1_date.strftime("%Y%m%d"),
+                    "dayOffset": 0,
+                },
+                "leg2": {
+                    "trainNumber": str(l2["trainNumber"]),
+                    "trainName": str(l2.get("trainName") or ""),
+                    "fromStation": hub,
+                    "toStation": str(l2["toStation"]),
+                    "travelClass": str(l2["travelClass"]),
+                    "status": l2.get("status"),
+                    "statusCategory": l2["statusCategory"],
+                    "confirmationPercentage": l2["confirmationPercentage"],
+                    "departureTime": l2.get("departureTime"),
+                    "arrivalTime": l2.get("arrivalTime"),
+                    "duration": l2.get("duration"),
+                    "fare": l2.get("fare"),
+                    "journeyDate": l2_date.isoformat(),
+                    "journeyDateCompact": l2_date.strftime("%Y%m%d"),
+                    "dayOffset": l2_day_offset,
+                },
+            }
+
+            same_bonus = 6.0 if is_same_train else 0.0
+            if not needs_live:
+                split_item["score"] = round(
+                    (97.0 if both_available else combined_prob * 85.0)
+                    + same_bonus
+                    - 0.02 * min(halt_mins, 180),
+                    2,
+                )
+                same_train_verified.append(split_item)
+            else:
+                leg_bonus = (
+                    16.0
+                    if (
+                        l1["statusCategory"] == "AVAILABLE"
+                        or l2["statusCategory"] == "AVAILABLE"
+                    )
+                    else 0.0
+                )
+                dur_pen = 0.015 * min(total_dur_mins or 800, 2400)
+                split_item["score"] = round(
+                    46.0 + same_bonus + leg_bonus - dur_pen, 2
+                )
+                same_train_unchecked.append(split_item)
+
+    same_train_verified.sort(key=lambda r: r["score"], reverse=True)
+    same_train_unchecked.sort(key=lambda r: r["score"], reverse=True)
+
+    # Unified ranked 2-PNR Split Options: combines Same-Train Split + Different-Train Connecting
+    split_recs: list[dict[str, Any]] = []
+    seen_split_keys: set[tuple[str, str, str, str]] = set()
+    all_split_candidates = sorted(
+        [*same_train_verified, *same_train_unchecked, *connecting_recs],
+        key=lambda r: r["score"],
+        reverse=True,
+    )
+    for item in all_split_candidates:
+        sp_key = (
+            str(item.get("splitType") or item.get("type") or ""),
+            str(item["hubStation"]),
+            str(item["leg1"]["trainNumber"]),
+            str(item["leg2"]["trainNumber"]),
+        )
+        if sp_key in seen_split_keys:
+            continue
+        seen_split_keys.add(sp_key)
+        split_recs.append(item)
+        if len(split_recs) >= max(max_recommendations, 6):
+            break
+
     merged = sorted(
-        [*nearby_recs[:max_recommendations], *connecting_recs[:max_recommendations]],
+        [*nearby_recs[:max_recommendations], *split_recs[:max_recommendations]],
         key=lambda r: r["score"],
         reverse=True,
     )[:max_recommendations]
@@ -460,6 +702,7 @@ def build_smart_recommendations(
         language=language,
         nearby_recs=nearby_recs,
         connecting_recs=connecting_recs,
+        split_recs=split_recs,
     )
 
     return {
@@ -480,6 +723,7 @@ def build_smart_recommendations(
         "directScores": direct_scores,
         "nearbyOptions": nearby_recs,
         "connectingOptions": connecting_recs,
+        "splitOptions": split_recs,
         "recommendations": merged,
         "advice": advice,
     }
@@ -492,10 +736,13 @@ def _build_advice_text(
     language: str,
     nearby_recs: list[dict[str, Any]],
     connecting_recs: list[dict[str, Any]],
+    split_recs: list[dict[str, Any]] | None = None,
 ) -> str | None:
     top_nearby = nearby_recs[0] if nearby_recs else None
-    top_conn = connecting_recs[0] if connecting_recs else None
-    if not top_nearby and not top_conn:
+    top_split = (split_recs[0] if split_recs else None) or (
+        connecting_recs[0] if connecting_recs else None
+    )
+    if not top_nearby and not top_split:
         return None
 
     is_indic = language in {"hi", "hinglish"}
@@ -522,28 +769,50 @@ def _build_advice_text(
                 else f"Nearby option: Train {top_nearby['trainNumber']} from {top_nearby['fromStation']} → {top_nearby['toStation']} ({dist_txt}) has {top_nearby['travelClass']} {top_nearby['status']} (~{top_nearby['confirmationPercentage']}% chance)."
             )
 
-    if top_conn:
-        hub = top_conn["hubStation"]
-        wait_txt = top_conn["transferWaitText"]
-        l1 = top_conn["leg1"]
-        l2 = top_conn["leg2"]
-        if top_conn["bothAvailable"]:
-            parts.append(
-                f"Connecting option: {hub} par train change karein ({l1['trainNumber']} → {l2['trainNumber']}, {wait_txt} wait) — dono legs confirmed available hain!"
-                if is_indic
-                else f"Connecting option via {hub} ({l1['trainNumber']} → {l2['trainNumber']}, {wait_txt} layover) has confirmed seats on both legs!"
-            )
-        elif top_conn.get("needsLiveCheck"):
-            parts.append(
-                f"{hub} ke via {len(connecting_recs)} connecting train combination(s) mile hain ({l1['trainNumber']} → {l2['trainNumber']}, {wait_txt} wait) — dono legs ka live seat check yahin se karein."
-                if is_indic
-                else f"Found {len(connecting_recs)} connecting option(s) via {hub} ({l1['trainNumber']} → {l2['trainNumber']}, {wait_txt} layover) — check live seats on each leg below."
-            )
+    if top_split:
+        hub = top_split["hubStation"]
+        wait_txt = top_split["transferWaitText"]
+        l1 = top_split["leg1"]
+        l2 = top_split["leg2"]
+        is_same = top_split.get("splitType") == "SAME_TRAIN_SPLIT"
+        split_count = len(split_recs or connecting_recs)
+        if is_same:
+            if top_split["bothAvailable"]:
+                parts.append(
+                    f"2-PNR Split (Same Train {l1['trainNumber']}): {l1['fromStation']} → {hub} + {hub} → {l2['toStation']} dono PNRs confirmed available hain — train change nahi karni, sirf {hub} par seat shift karni hogi!"
+                    if is_indic
+                    else f"2-PNR Split on Same Train {l1['trainNumber']} via {hub} ({l1['fromStation']} → {hub} + {hub} → {l2['toStation']}): both PNRs are confirmed — stay on the same train and switch seats at {hub}!"
+                )
+            elif top_split.get("needsLiveCheck"):
+                parts.append(
+                    f"{hub} ke via {split_count} 2-PNR Split options mile hain (Same Train {l1['trainNumber']} bhi shamil hai) — 'Check Both PNRs Live' dabakar turant seats dekhein."
+                    if is_indic
+                    else f"Found {split_count} 2-PNR Split Journey option(s) via {hub} (including Same Train {l1['trainNumber']}) — click 'Check Both PNRs Live' below."
+                )
+            else:
+                parts.append(
+                    f"2-PNR Split (Same Train {l1['trainNumber']} via {hub}): ~{top_split['confirmationPercentage']}% combined confirmation chance."
+                    if is_indic
+                    else f"2-PNR Split on Same Train {l1['trainNumber']} via {hub}: ~{top_split['confirmationPercentage']}% combined confirmation chance."
+                )
         else:
-            parts.append(
-                f"Connecting option via {hub}: {l1['trainNumber']} → {l2['trainNumber']} ({wait_txt} wait, ~{top_conn['confirmationPercentage']}% combined chance)."
-                if is_indic
-                else f"Connecting option via {hub}: {l1['trainNumber']} → {l2['trainNumber']} ({wait_txt} layover, ~{top_conn['confirmationPercentage']}% combined chance)."
-            )
+            if top_split["bothAvailable"]:
+                parts.append(
+                    f"2-PNR Split via {hub}: {l1['trainNumber']} ({l1['fromStation']} → {hub}) + {l2['trainNumber']} ({hub} → {l2['toStation']}, {wait_txt} wait) — dono PNRs confirmed available hain!"
+                    if is_indic
+                    else f"2-PNR Split via {hub} ({l1['trainNumber']} → {l2['trainNumber']}, {wait_txt} layover) has confirmed seats on both PNRs!"
+                )
+            elif top_split.get("needsLiveCheck"):
+                parts.append(
+                    f"{hub} ke via {split_count} 2-PNR Split combination(s) mile hain ({l1['trainNumber']} → {l2['trainNumber']}, {wait_txt} wait) — dono PNRs ka live seat check yahin se karein."
+                    if is_indic
+                    else f"Found {split_count} 2-PNR Split option(s) via {hub} ({l1['trainNumber']} → {l2['trainNumber']}, {wait_txt} layover) — check live seats on both PNRs below."
+                )
+            else:
+                parts.append(
+                    f"2-PNR Split via {hub}: {l1['trainNumber']} → {l2['trainNumber']} ({wait_txt} wait, ~{top_split['confirmationPercentage']}% combined chance)."
+                    if is_indic
+                    else f"2-PNR Split via {hub}: {l1['trainNumber']} → {l2['trainNumber']} ({wait_txt} layover, ~{top_split['confirmationPercentage']}% combined chance)."
+                )
 
     return " ".join(parts)
