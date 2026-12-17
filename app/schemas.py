@@ -179,6 +179,8 @@ class SearchParseResponse(BaseModel):
     sortBy: str
     trainNumber: str | None = None
     trainNameHint: str | None = None
+    matchedTrainName: str | None = None
+    matchedTrainNumbers: list[str] = Field(default_factory=list)
     passengers: list[SearchParsedPassenger] = Field(default_factory=list)
     customerMobile: str | None = None
     customerEmail: str | None = None
