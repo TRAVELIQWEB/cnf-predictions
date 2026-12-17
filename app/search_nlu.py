@@ -14,6 +14,11 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import FeatureUnion, Pipeline
 
 from app.station_geo import StationGeoIndex, normalize_text
+from app.train_index import (
+    TrainNameIndex,
+    normalize_train_text,
+    strip_train_suffixes,
+)
 
 
 _IST = ZoneInfo("Asia/Kolkata")
@@ -194,11 +199,20 @@ def _token_looks_like_confirm(tok: str) -> bool:
     return _fuzzy_in_set(low, ("available", "confirmed", "confirm"), 0.74)
 
 
+_TRAIN_SUFFIX_WORDS = frozenset(
+    {
+        "express", "exp", "ex", "mail", "superfast", "sf", "sup",
+        "passenger", "special", "spl", "एक्सप्रेस", "मेल", "सुपरफास्ट",
+    }
+)
+
+
 def _token_features(
     tokens: list[str],
     idx: int,
     known_station_tokens: frozenset[str],
     station_codes: frozenset[str],
+    known_train_words: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     tok = tokens[idx]
     low = tok.lower()
@@ -214,6 +228,8 @@ def _token_features(
         "is_hi": bool(_DEVANAGARI_RE.search(tok)),
         "is_upper_code": bool(re.fullmatch(r"[A-Z]{2,5}", tok) and tok in station_codes),
         "in_station_vocab": low in known_station_tokens or tok.upper() in station_codes,
+        "in_train_vocab": low in known_train_words or normalize_train_text(tok) in known_train_words,
+        "is_train_suffix": low in _TRAIN_SUFFIX_WORDS,
         "in_stop_words": low in _STOP_WORDS,
         "is_from_marker": low in _FROM_MARKERS,
         "is_to_marker": low in _TO_MARKERS,
@@ -224,7 +240,7 @@ def _token_features(
         "prefix2": low[:2],
         "suffix2": low[-2:],
     }
-    if low in _STOP_WORDS or low in _ROUTE_CONNECTORS:
+    if low in _STOP_WORDS or low in _ROUTE_CONNECTORS or low in _TRAIN_SUFFIX_WORDS:
         feats["word"] = low
 
     # Check if there is a connector (se/to/->) before or after this token
@@ -247,8 +263,10 @@ def _token_features(
             feats[f"{key}_to_m"] = nlow in _TO_MARKERS
             feats[f"{key}_conn"] = nlow in _ROUTE_CONNECTORS
             feats[f"{key}_stn"] = nlow in known_station_tokens or nt.upper() in station_codes
+            feats[f"{key}_trn"] = nlow in known_train_words or nlow in _TRAIN_SUFFIX_WORDS
+            feats[f"{key}_trnsuf"] = nlow in _TRAIN_SUFFIX_WORDS
             feats[f"{key}_stop"] = nlow in _STOP_WORDS
-            if nlow in _ROUTE_CONNECTORS or nlow in _FROM_MARKERS or nlow in _TO_MARKERS or nlow in {"train", "trains", "wali", "wala", "ki", "ke", "ka", "for", "only", "sirf"}:
+            if nlow in _ROUTE_CONNECTORS or nlow in _FROM_MARKERS or nlow in _TO_MARKERS or nlow in _TRAIN_SUFFIX_WORDS or nlow in {"train", "trains", "wali", "wala", "ki", "ke", "ka", "for", "only", "sirf"}:
                 feats[f"{key}_word"] = nlow
         else:
             feats[f"{key}_bos_eos"] = True
@@ -492,10 +510,18 @@ def _make_fast_logreg(c_val: float = 2.5) -> LogisticRegression:
 class RailSearchNLUModel:
     """CPU-trainable multilingual (Hindi/Hinglish/English + typos) railway prompt parser."""
 
-    def __init__(self, station_index: StationGeoIndex) -> None:
+    def __init__(
+        self,
+        station_index: StationGeoIndex,
+        train_index: TrainNameIndex | None = None,
+    ) -> None:
         self.station_index = station_index
+        self.train_index: TrainNameIndex | None = train_index
         self.station_codes_: frozenset[str] = frozenset(
             st.code for st in station_index.stations if st.tier > 0
+        )
+        self.known_train_words_: frozenset[str] = (
+            train_index.known_train_words if train_index is not None else frozenset()
         )
         self.slot_vectorizer_: DictVectorizer | None = None
         self.slot_clf_: LogisticRegression | None = None
@@ -514,9 +540,12 @@ class RailSearchNLUModel:
         X_dicts: list[dict[str, Any]] = []
         y_tags: list[str] = []
         known_tokens = self.station_index.known_tokens
+        train_words = getattr(self, "known_train_words_", frozenset())
         for toks, labels in zip(tokenized_prompts, token_labels):
             for idx, label in enumerate(labels):
-                X_dicts.append(_token_features(toks, idx, known_tokens, self.station_codes_))
+                X_dicts.append(
+                    _token_features(toks, idx, known_tokens, self.station_codes_, train_words)
+                )
                 y_tags.append(label)
 
         self.slot_vectorizer_ = DictVectorizer(sparse=True, dtype=np.float32)
@@ -533,8 +562,9 @@ class RailSearchNLUModel:
     def predict_token_slots(self, tokens: list[str]) -> tuple[list[str], list[float]]:
         if not tokens or self.slot_vectorizer_ is None or self.slot_clf_ is None:
             return ["O"] * len(tokens), [0.0] * len(tokens)
+        train_words = getattr(self, "known_train_words_", frozenset())
         feats = [
-            _token_features(tokens, idx, self.station_index.known_tokens, self.station_codes_)
+            _token_features(tokens, idx, self.station_index.known_tokens, self.station_codes_, train_words)
             for idx in range(len(tokens))
         ]
         X_mat = self.slot_vectorizer_.transform(feats)
@@ -679,9 +709,13 @@ class RailSearchNLUModel:
         tomorrow_iso = (now.date() + timedelta(days=1)).isoformat()
 
         trimmed = prompt.strip()
-        norm_prompt = normalize_text(trimmed)
+        # Extract passengers & contact PII first so names/berths (e.g. "Sharma", "SL") never pollute route/train/class parsing
+        passengers, customer_mobile, customer_email, prompt_without_pax = (
+            extract_passengers_and_contact(trimmed)
+        )
+        norm_prompt = normalize_text(prompt_without_pax)
         language = detect_prompt_language(trimmed)
-        tokens = tokenize_prompt(trimmed)
+        tokens = tokenize_prompt(prompt_without_pax)
         low_tokens = [t.lower() for t in tokens]
 
         # 1. Token slot tagging for FROM / TO
@@ -727,12 +761,7 @@ class RailSearchNLUModel:
         if journey_date < today_iso:
             journey_date = today_iso
 
-        # Extract passengers & contact PII first so berth codes like SL (Side Lower) don't pollute class extraction
-        passengers, customer_mobile, customer_email, prompt_without_pax = (
-            extract_passengers_and_contact(trimmed)
-        )
-
-        # 3. Classes
+        # 3. Classes (using prompt_without_pax so Side Lower berth "SL" isn't mistaken for Sleeper class)
         classes = extract_classes_from_prompt(prompt_without_pax)
         if not classes:
             if previous_context and previous_context.get("travelClasses") and not from_query and not to_query:
@@ -809,10 +838,87 @@ class RailSearchNLUModel:
             pos_i = list(self.want_alt_clf_.classes_).index(1)
             wants_alternatives = float(wa_probs[pos_i]) >= 0.65
 
-        # Train number & name hint
-        train_no_m = re.search(r"\b(\d{5})\b", trimmed)
+        # Train number & named-train resolution (using trained TRAIN slot + 5,159-train TrainNameIndex)
+        train_no_m = re.search(r"\b(\d{5})\b", prompt_without_pax)
         train_number = train_no_m.group(1) if train_no_m else None
-        train_name_hint = next((h for h in _TRAIN_HINTS if h in norm_prompt), None)
+        train_name_hint: str | None = None
+        matched_train_name: str | None = None
+        matched_train_numbers: list[str] = []
+
+        t_index: TrainNameIndex | None = getattr(self, "train_index", None)
+        if train_number and t_index is not None and train_number in t_index.by_number:
+            trec = t_index.by_number[train_number]
+            matched_train_name = trec.name
+            matched_train_numbers = [train_number]
+            train_name_hint = trec.core_name or trec.name.lower()
+        else:
+            # Exclude tokens already consumed as FROM / TO station names so e.g.
+            # "delhi se jodhpur ranikhet express" produces "ranikhet", not "jodhpur ranikhet"
+            route_words = {
+                w.lower()
+                for w in (from_clean or from_query or "").split() + (to_clean or to_query or "").split()
+                if w.strip()
+            }
+            train_slot_tokens = [
+                tok
+                for tok, tag in zip(tokens, tags)
+                if tag == "TRAIN"
+                and tok.lower() not in _ROUTE_CONNECTORS
+                and tok.lower() not in route_words
+            ]
+            candidate_phrases: list[tuple[str, bool]] = []
+            if train_slot_tokens:
+                has_suf = any(t.lower() in _TRAIN_SUFFIX_WORDS for t in train_slot_tokens)
+                candidate_phrases.append((" ".join(train_slot_tokens), has_suf))
+
+            # Explicit "<phrase> express/exp/mail/superfast/sf/एक्सप्रेस" pattern
+            non_route_tokens = [
+                tok
+                for tok, tag in zip(tokens, tags)
+                if tag not in {"FROM", "TO"} and tok.lower() not in route_words
+            ]
+            for idx, tok in enumerate(non_route_tokens):
+                if tok.lower() in _TRAIN_SUFFIX_WORDS and idx > 0:
+                    phrase_parts: list[str] = []
+                    for j in range(idx - 1, max(-1, idx - 4), -1):
+                        prev_low = non_route_tokens[j].lower()
+                        if (
+                            prev_low in _STOP_WORDS
+                            or _token_looks_like_date(non_route_tokens[j])
+                            or _token_looks_like_class(non_route_tokens[j])
+                        ):
+                            break
+                        phrase_parts.insert(0, non_route_tokens[j])
+                    if phrase_parts:
+                        candidate_phrases.append((" ".join(phrase_parts), True))
+
+            # Generic known categories ("rajdhani", "shatabdi", "vande bharat", etc.)
+            cat_hint = next((h for h in _TRAIN_HINTS if h in norm_prompt), None)
+
+            resolved_train = None
+            for cand_phrase, has_explicit_suffix in candidate_phrases:
+                if t_index is not None:
+                    resolved = t_index.resolve_train_query(cand_phrase)
+                    if resolved:
+                        resolved_train = resolved
+                        break
+                # Only fall back to an unindexed train name if user explicitly typed a train suffix ("express"/"exp"/"mail")
+                if has_explicit_suffix and not resolved_train:
+                    cleaned_core = strip_train_suffixes(normalize_train_text(cand_phrase))
+                    if cleaned_core and len(cleaned_core) >= 3:
+                        resolved_train = {
+                            "trainNameHint": cleaned_core,
+                            "matchedTrainName": cleaned_core.title(),
+                            "matchedTrainNumbers": [],
+                        }
+
+            if resolved_train:
+                train_name_hint = str(resolved_train["trainNameHint"])
+                matched_train_name = resolved_train.get("matchedTrainName")
+                matched_train_numbers = list(resolved_train.get("matchedTrainNumbers") or [])
+            elif cat_hint:
+                train_name_hint = cat_hint
+                matched_train_name = cat_hint.title()
 
         # 5. Geo Nearby Stations & Corridor Connecting Hubs
         nearby_from: list[dict[str, Any]] = []
@@ -887,6 +993,8 @@ class RailSearchNLUModel:
             "sortBy": sort_by,
             "trainNumber": train_number,
             "trainNameHint": train_name_hint,
+            "matchedTrainName": matched_train_name,
+            "matchedTrainNumbers": matched_train_numbers,
             "passengers": passengers,
             "customerMobile": customer_mobile,
             "customerEmail": customer_email,

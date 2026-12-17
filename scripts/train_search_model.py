@@ -16,6 +16,7 @@ from sklearn.model_selection import train_test_split
 
 from app.search_nlu import RailSearchNLUModel, tokenize_prompt
 from app.station_geo import StationGeoIndex, StationRecord, strip_station_suffix
+from app.train_index import TrainNameIndex, TrainRecord
 
 
 LOGGER = logging.getLogger("train_search_model")
@@ -145,6 +146,7 @@ def _label_chunks(chunks: list[tuple[str, str]]) -> tuple[str, list[str], list[s
 def generate_synthetic_dataset(
     station_index: StationGeoIndex,
     *,
+    train_index: TrainNameIndex | None = None,
     n_samples: int = 24000,
     seed: int = 42,
 ) -> list[dict[str, Any]]:
@@ -153,6 +155,16 @@ def generate_synthetic_dataset(
     major_stations = [st for st in valid_stations if st.tier >= 3]
     top_stations = [st for st in valid_stations if st.tier >= 4]
     hi_stations = [st for st in major_stations if st.name_hi]
+    named_trains: list[TrainRecord] = (
+        [t for t in train_index.trains if t.core_name and len(t.core_name) >= 4]
+        if train_index is not None
+        else []
+    )
+    hi_train_mentions = [
+        "रानीखेत एक्सप्रेस", "मंडोर एक्सप्रेस", "आश्रम एक्सप्रेस", "अरावली एक्सप्रेस",
+        "राजधानी एक्सप्रेस", "शताब्दी एक्सप्रेस", "वंदे भारत", "पश्चिम एक्सप्रेस",
+        "मरुधर एक्सप्रेस", "गरीब रथ", "दुरंतो एक्सप्रेस", "संपर्क क्रांति",
+    ]
 
     def pick_station(lang: str) -> StationRecord:
         r = rng.random()
@@ -206,47 +218,70 @@ def generate_synthetic_dataset(
         want_alt = 1 if rng.random() < 0.14 else 0
         alt_txt = rng.choice(_ALT_PHRASES_POS) if want_alt else ""
 
-        # Choose diverse sentence templates (including inverted Hinglish/Hindi word orders!)
+        # Include named train mentions in ~26% of generated training examples
+        train_txt = ""
+        if rng.random() < 0.26:
+            if lang == "hi":
+                train_txt = rng.choice(hi_train_mentions)
+            elif named_trains:
+                tr = rng.choice(named_trains)
+                base_name = tr.core_name
+                if rng.random() < 0.72:
+                    suffix = rng.choice(["express", "exp", "sf", "superfast", "mail"])
+                    train_txt = f"{base_name} {suffix}"
+                else:
+                    train_txt = base_name
+            else:
+                train_txt = rng.choice(["rajdhani express", "shatabdi express", "vande bharat", "ranikhet express"])
+
+        # Choose diverse sentence templates (including inverted Hinglish/Hindi word orders & named trains!)
         if lang == "en":
-            tpl = rng.randint(0, 4)
+            tpl = rng.randint(0, 5)
             if tpl == 0:
                 chunks = [
                     (from_txt, "FROM"), ("to", "O"), (to_txt, "TO"),
-                    (rng.choice(["train", "trains", ""]), "O"),
+                    (train_txt, "TRAIN") if train_txt else (rng.choice(["train", "trains", ""]), "O"),
                     (date_txt, "O"), (cls_txt, "O"), (q_txt, "O"),
                     (confirm_txt, "O"), (td_txt, "O"), (sb_txt, "O"), (alt_txt, "O"),
                 ]
             elif tpl == 1:
                 chunks = [
                     (rng.choice(["find", "show", "book", "search"]), "O"),
-                    (td_txt, "O"), (sb_txt, "O"), (cls_txt, "O"), ("train from", "O"),
-                    (from_txt, "FROM"), ("to", "O"), (to_txt, "TO"),
+                    (td_txt, "O"), (sb_txt, "O"), (cls_txt, "O"),
+                    (train_txt, "TRAIN") if train_txt else ("train", "O"),
+                    ("from", "O"), (from_txt, "FROM"), ("to", "O"), (to_txt, "TO"),
                     (date_txt, "O"), (q_txt, "O"), (confirm_txt, "O"), (alt_txt, "O"),
                 ]
             elif tpl == 2:
                 chunks = [
                     (from_txt, "FROM"), ("->", "O"), (to_txt, "TO"),
-                    (cls_txt, "O"), (confirm_txt, "O"), (date_txt, "O"),
+                    (train_txt, "TRAIN"), (cls_txt, "O"), (confirm_txt, "O"), (date_txt, "O"),
                     (q_txt, "O"), (td_txt, "O"), (sb_txt, "O"),
                 ]
             elif tpl == 3:
                 chunks = [
                     (from_txt, "FROM"), ("to", "O"), (to_txt, "TO"),
-                    ("train", "O"), (cls_txt, "O"), ("and", "O"), (confirm_txt, "O"),
+                    (train_txt, "TRAIN") if train_txt else ("train", "O"),
+                    (cls_txt, "O"), ("and", "O"), (confirm_txt, "O"),
                     (date_txt, "O"), (alt_txt, "O"),
+                ]
+            elif tpl == 4:
+                chunks = [
+                    (train_txt, "TRAIN"), ("from", "O"), (from_txt, "FROM"), ("to", "O"), (to_txt, "TO"),
+                    (date_txt, "O"), (cls_txt, "O"), (confirm_txt, "O"), (q_txt, "O"),
                 ]
             else:
                 chunks = [
                     (date_txt, "O"), (td_txt, "O"), ("train from", "O"),
                     (from_txt, "FROM"), ("to", "O"), (to_txt, "TO"),
-                    (cls_txt, "O"), (q_txt, "O"), (confirm_txt, "O"), (sb_txt, "O"),
+                    (train_txt, "TRAIN"), (cls_txt, "O"), (q_txt, "O"), (confirm_txt, "O"), (sb_txt, "O"),
                 ]
         elif lang == "hinglish":
-            tpl = rng.randint(0, 4)
+            tpl = rng.randint(0, 5)
             if tpl == 0:
                 chunks = [
                     (from_txt, "FROM"), ("se", "O"), (to_txt, "TO"),
-                    (rng.choice(["train", "trains", "gadi", ""]), "O"),
+                    (train_txt, "TRAIN") if train_txt else (rng.choice(["train", "trains", "gadi", ""]), "O"),
                     (cls_txt, "O"), ("and" if (cls_txt and confirm_txt and rng.random() < 0.4) else "", "O"),
                     (confirm_txt, "O"), (date_txt, "O"), (q_txt, "O"),
                     (td_txt, "O"), (sb_txt, "O"), (alt_txt, "O"),
@@ -255,27 +290,33 @@ def generate_synthetic_dataset(
                 # Inverted order: "kal ki jaipur wali train delhi se sirf sleeper"
                 chunks = [
                     (date_txt, "O"), (to_txt, "TO"), ("wali train", "O"),
-                    (from_txt, "FROM"), ("se", "O"), (cls_txt, "O"),
+                    (from_txt, "FROM"), ("se", "O"), (train_txt, "TRAIN"), (cls_txt, "O"),
                     (confirm_txt, "O"), (q_txt, "O"), (td_txt, "O"), (sb_txt, "O"),
                 ]
             elif tpl == 2:
                 # Inverted order: "mumbai jana hai dilli se parso 3ac tatkal"
                 chunks = [
                     (to_txt, "TO"), ("jana hai", "O"),
-                    (from_txt, "FROM"), ("se", "O"), (date_txt, "O"),
+                    (from_txt, "FROM"), ("se", "O"), (train_txt, "TRAIN"), (date_txt, "O"),
                     (cls_txt, "O"), (q_txt, "O"), (confirm_txt, "O"), (alt_txt, "O"),
                 ]
             elif tpl == 3:
                 chunks = [
-                    (td_txt, "O"), (sb_txt, "O"), ("train", "O"),
+                    (td_txt, "O"), (sb_txt, "O"),
+                    (train_txt, "TRAIN") if train_txt else ("train", "O"),
                     (from_txt, "FROM"), ("se", "O"), (to_txt, "TO"),
                     (date_txt, "O"), (cls_txt, "O"), (confirm_txt, "O"), (q_txt, "O"),
                     (rng.choice(["dikhao", "btao", "chahiye", ""]), "O"),
                 ]
+            elif tpl == 4:
+                chunks = [
+                    (from_txt, "FROM"), ("se", "O"), (to_txt, "TO"),
+                    (train_txt, "TRAIN"), (date_txt, "O"), (cls_txt, "O"), (confirm_txt, "O"),
+                ]
             else:
                 chunks = [
                     (from_txt, "FROM"), ("se", "O"), (to_txt, "TO"), ("tak", "O"),
-                    (date_txt, "O"), (cls_txt, "O"), (confirm_txt, "O"),
+                    (train_txt, "TRAIN"), (date_txt, "O"), (cls_txt, "O"), (confirm_txt, "O"),
                     (q_txt, "O"), (td_txt, "O"), (sb_txt, "O"), (alt_txt, "O"),
                 ]
         else:  # Hindi Devanagari
@@ -283,19 +324,19 @@ def generate_synthetic_dataset(
             if tpl == 0:
                 chunks = [
                     (from_txt, "FROM"), ("से", "O"), (to_txt, "TO"),
-                    (date_txt, "O"), (cls_txt, "O"), (confirm_txt, "O"),
+                    (train_txt, "TRAIN"), (date_txt, "O"), (cls_txt, "O"), (confirm_txt, "O"),
                     (q_txt, "O"), (td_txt, "O"), (sb_txt, "O"), ("ट्रेन", "O"), (alt_txt, "O"),
                 ]
             elif tpl == 1:
                 chunks = [
                     (date_txt, "O"), (from_txt, "FROM"), ("से", "O"), (to_txt, "TO"),
-                    (td_txt, "O"), (sb_txt, "O"), ("ट्रेन", "O"),
+                    (train_txt, "TRAIN"), (td_txt, "O"), (sb_txt, "O"), ("ट्रेन", "O"),
                     (cls_txt, "O"), (confirm_txt, "O"), (q_txt, "O"), ("दिखाओ", "O"),
                 ]
             else:
                 chunks = [
                     (to_txt, "TO"), ("जाना है", "O"), (from_txt, "FROM"), ("से", "O"),
-                    (date_txt, "O"), (cls_txt, "O"), (confirm_txt, "O"), (q_txt, "O"),
+                    (train_txt, "TRAIN"), (date_txt, "O"), (cls_txt, "O"), (confirm_txt, "O"), (q_txt, "O"),
                 ]
 
         prompt_text, toks, slot_labels = _label_chunks(chunks)
@@ -324,15 +365,27 @@ def train_search_nlu(
     station_master_path: Path,
     output_path: Path,
     *,
-    n_samples: int = 24000,
+    trains_path: Path | None = None,
+    n_samples: int = 20000,
     seed: int = 42,
 ) -> dict[str, Any]:
     LOGGER.info("Loading station master from %s ...", station_master_path)
     station_index = StationGeoIndex.from_json_file(station_master_path)
     LOGGER.info("Loaded %d stations into StationGeoIndex", len(station_index.stations))
 
+    train_index: TrainNameIndex | None = None
+    if trains_path is not None and trains_path.is_file():
+        LOGGER.info("Loading train master from %s ...", trains_path)
+        train_index = TrainNameIndex.from_json_file(trains_path)
+        LOGGER.info("Loaded %d trains into TrainNameIndex", len(train_index.trains))
+
     LOGGER.info("Generating %d multilingual training/evaluation examples ...", n_samples)
-    dataset = generate_synthetic_dataset(station_index, n_samples=n_samples, seed=seed)
+    dataset = generate_synthetic_dataset(
+        station_index,
+        train_index=train_index,
+        n_samples=n_samples,
+        seed=seed,
+    )
 
     # Strict 80/20 train/test split BEFORE fitting vectorizers & classifiers
     train_rows, test_rows = train_test_split(
@@ -343,7 +396,7 @@ def train_search_nlu(
     )
     LOGGER.info("Split dataset: train=%d, test=%d", len(train_rows), len(test_rows))
 
-    eval_model = RailSearchNLUModel(station_index)
+    eval_model = RailSearchNLUModel(station_index, train_index=train_index)
     eval_model.fit_slot_tagger(
         [r["tokens"] for r in train_rows],
         [r["slot_labels"] for r in train_rows],
@@ -396,7 +449,7 @@ def train_search_nlu(
     LOGGER.info("Held-out evaluation metrics: %s", json.dumps(metrics, sort_keys=True))
 
     # Refit final production model on full dataset
-    final_model = RailSearchNLUModel(station_index)
+    final_model = RailSearchNLUModel(station_index, train_index=train_index)
     final_model.fit_slot_tagger(
         [r["tokens"] for r in dataset],
         [r["slot_labels"] for r in dataset],
@@ -415,6 +468,7 @@ def train_search_nlu(
         "model_version": datetime.now(timezone.utc).strftime("search-nlu-%Y%m%dT%H%M%SZ"),
         "trained_at": datetime.now(timezone.utc).isoformat(),
         "station_count": len(station_index.stations),
+        "train_count": len(train_index.trains) if train_index is not None else 0,
         "metrics": metrics,
     }
 
@@ -447,6 +501,12 @@ def main() -> None:
         help="Path to station_master.json",
     )
     parser.add_argument(
+        "--trains",
+        type=Path,
+        default=Path("data/trains.json"),
+        help="Path to IRCTC trains.json (optional, enables 5,159+ named-train resolution)",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         default=Path("models/search_nlu_model.joblib"),
@@ -455,13 +515,18 @@ def main() -> None:
     parser.add_argument(
         "--samples",
         type=int,
-        default=24000,
-        help="Number of synthetic multilingual prompts to generate (default: 24000)",
+        default=20000,
+        help="Number of synthetic multilingual prompts to generate (default: 20000)",
     )
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
-    train_search_nlu(args.stations, args.output, n_samples=args.samples)
+    train_search_nlu(
+        args.stations,
+        args.output,
+        trains_path=args.trains if args.trains.is_file() else None,
+        n_samples=args.samples,
+    )
 
 
 if __name__ == "__main__":
