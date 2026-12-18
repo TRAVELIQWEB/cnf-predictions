@@ -14,7 +14,14 @@ os.environ.setdefault("MKL_NUM_THREADS", "1")
 import pandas as pd
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 
-from app.config import API_KEY, APP_ENV, MODEL_PATH, SEARCH_MODEL_PATH
+from app.config import (
+    API_KEY,
+    APP_ENV,
+    CONVERSATION_MODEL_PATH,
+    MODEL_PATH,
+    SEARCH_MODEL_PATH,
+)
+from app.conversation_store import ConversationModelStore
 from app.converter import convert_prediction_fields, is_closed_booking_status
 from app.features import (
     availability_request_to_features,
@@ -27,6 +34,9 @@ from app.schemas import (
     BulkPredictionItemResponse,
     BulkPredictionRequest,
     BulkPredictionResponse,
+    ChatConverseRequest,
+    ChatConverseResponse,
+    ChatModelInfoResponse,
     ModelInfoResponse,
     ModelReloadResponse,
     PredictionRequest,
@@ -56,27 +66,33 @@ def create_app(
     model_store: ModelStore | None = None,
     api_key: str | None = None,
     search_model_store: SearchModelStore | None = None,
+    conversation_model_store: ConversationModelStore | None = None,
 ) -> FastAPI:
     store = model_store or ModelStore(MODEL_PATH)
     search_store = search_model_store or SearchModelStore(SEARCH_MODEL_PATH)
+    conv_store = conversation_model_store or ConversationModelStore(
+        CONVERSATION_MODEL_PATH
+    )
     configured_api_key = API_KEY if api_key is None else api_key
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         store.load()
         search_store.load()
+        conv_store.load()
         yield
 
     application = FastAPI(
         title="Rail Confirmation Probability API",
         description="Estimates the chance that every passenger on a booking is fully confirmed.",
-        version="1.3.0",
+        version="1.4.0",
         docs_url="/docs" if APP_ENV != "production" else None,
         redoc_url=None,
         lifespan=lifespan,
     )
     application.state.model_store = store
     application.state.search_model_store = search_store
+    application.state.conversation_model_store = conv_store
 
     async def require_api_key(
         x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
@@ -431,6 +447,55 @@ def create_app(
             max_recommendations=payload.maxRecommendations,
         )
         return SearchRecommendResponse(**result)
+
+    @application.get(
+        "/v1/chat/model/info",
+        response_model=ChatModelInfoResponse,
+        tags=["chat"],
+        dependencies=[Depends(require_api_key)],
+    )
+    def chat_model_info(request: Request) -> ChatModelInfoResponse:
+        c_store: ConversationModelStore = request.app.state.conversation_model_store
+        return ChatModelInfoResponse(**c_store.metadata)
+
+    @application.post(
+        "/v1/chat/model/reload",
+        response_model=ModelReloadResponse,
+        tags=["chat"],
+        dependencies=[Depends(require_api_key)],
+    )
+    def reload_chat_model(request: Request) -> ModelReloadResponse:
+        c_store: ConversationModelStore = request.app.state.conversation_model_store
+        reloaded = bool(c_store.reload_if_needed(force=True))
+        return ModelReloadResponse(
+            reloaded=reloaded,
+            ready=bool(c_store.ready),
+            model_version=c_store.model_version,
+        )
+
+    @application.post(
+        "/v1/chat/converse",
+        response_model=ChatConverseResponse,
+        tags=["chat"],
+        dependencies=[Depends(require_api_key)],
+    )
+    def chat_converse(
+        payload: ChatConverseRequest,
+        request: Request,
+    ) -> ChatConverseResponse:
+        c_store: ConversationModelStore = request.app.state.conversation_model_store
+        if not c_store.ready:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="No trained conversation model is loaded",
+            )
+        res = c_store.converse(
+            payload.prompt,
+            user_name=payload.userName,
+            has_previous_results=payload.hasPreviousResults,
+            previous_route_label=payload.previousRouteLabel,
+        )
+        return ChatConverseResponse(**res)
 
     return application
 

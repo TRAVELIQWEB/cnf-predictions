@@ -7,6 +7,12 @@ MODEL_PATH = Path(os.getenv("MODEL_PATH", PROJECT_ROOT / "models" / "confirmatio
 SEARCH_MODEL_PATH = Path(
     os.getenv("SEARCH_MODEL_PATH", PROJECT_ROOT / "models" / "search_nlu_model.joblib")
 )
+CONVERSATION_MODEL_PATH = Path(
+    os.getenv(
+        "CONVERSATION_MODEL_PATH",
+        PROJECT_ROOT / "models" / "conversation_model.joblib",
+    )
+)
 APP_ENV = os.getenv("APP_ENV", "development").strip().lower()
 API_KEY = os.getenv("API_KEY", "")
 MODEL_RELOAD_INTERVAL_SECONDS = max(

@@ -7,7 +7,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     MKL_NUM_THREADS=1 \
     APP_ENV=production \
     MODEL_PATH=/app/models/confirmation_model.joblib \
-    SEARCH_MODEL_PATH=/app/models/search_nlu_model.joblib
+    SEARCH_MODEL_PATH=/app/models/search_nlu_model.joblib \
+    CONVERSATION_MODEL_PATH=/app/models/conversation_model.joblib
 
 WORKDIR /app
 
