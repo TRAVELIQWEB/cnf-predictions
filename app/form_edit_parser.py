@@ -57,8 +57,10 @@ _NAME_NOISE_WORDS = frozenset({
     "lower", "upper", "middle", "side", "window", "lb", "mb", "ub", "su", "ws",
     "mobile", "mob", "phone", "number", "no", "boarding", "station", "class", "quota",
     "food", "meal", "khana", "insurance", "coach", "remove", "delete", "hata", "hatao", "drop",
-    "duplicate", "duplicates", "extra", "clear", "reset", "all", "sab", "sabhi", "dono", "both",
-    "galat", "wrong", "error", "mistake",
+    "duplicate", "duplicates", "extra", "clear", "reset", "all", "sab", "sabhi", "saare", "sare", "sara", "sari",
+    "dono", "both", "galat", "wrong", "error", "mistake",
+    "split", "option", "options", "train", "trains", "check", "search", "dikhao", "show",
+    "tatkal", "nearby", "pnr", "chart", "kal", "parso", "aaj", "agla", "din", "next", "day",
 })
 
 # Words that should NEVER appear even in the MIDDLE of a cleaned passenger name
@@ -67,6 +69,7 @@ _INNER_FORBIDDEN_NAME_WORDS = frozenset({
     "gender", "sex", "berth", "seat", "male", "female", "passenger", "passengers",
     "pax", "krdo", "kardo", "karo", "kro", "change", "update", "edit", "set", "add",
     "remove", "delete", "hatao", "hata", "mobile", "phone", "boarding", "class", "quota",
+    "sare", "saare", "sab", "sabhi", "split", "option", "check", "train", "trains",
 })
 
 _BERTH_EXTRACT_RE = re.compile(
@@ -577,6 +580,15 @@ def extract_active_booking_form_action(
         else focused_pax_idx
     )
 
+    # 0.0. ESCAPE HATCH: Never hijack train search / split / nearby / next-day / return / chart / PNR queries!
+    if re.search(
+        r"\b(split|2\s*pnr|break\s*journey|jugaad|jugad|connecting|nearby|agla\s*din|next\s*day|parso|return\s*trip|wapsi|baaki\s*check|remaining\s*trains?|only\s*confirmed|sirf\s*confirm|sabhi\s*trains?|show\s*all\s*trains?|tatkal\s*me\s*dekho)\b"
+        r"|\b[a-z\u0900-\u097F]{2,}\s+(?:to|se|->|→)\s+[a-z\u0900-\u097F]{2,}\b.*\b(kal|parso|aaj|today|tomorrow|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|train|3a|2a|1a|sl|sleeper|split|tatkal|confirm)\b"
+        r"|\b\d{5}\s*(?:chart|चार्ट)\b",
+        lower,
+    ):
+        return None, None
+
     # 0. 1-Step Form Undo ("undo", "undo karo", "pichla wala wapas lao", "galat ho gaya wapas karo")
     if re.fullmatch(
         r"(?:undo|undo\s*(?:karo|kro|krdo|kardo|please|pls)?|revert|wapas\s*(?:karo|kro|krdo|lao)|pichla\s*(?:wala\s*)?(?:wapas\s*)?(?:karo|kro|krdo|lao)|galat\s*ho\s*gaya\s*(?:undo|wapas)?(?:\s*karo|\s*kro)?)[\s!.]*",
@@ -689,10 +701,10 @@ def extract_active_booking_form_action(
                 }
         return "BOOKING_FORM_CONFIRM", {"type": "CONFIRM_FORM"}
 
-    # 2a. Clear ALL passengers ("clear passengers", "sab passenger hata do", "reset passengers")
+    # 2a. Clear ALL passengers ("clear passengers", "sab passenger hata do", "sare hata do", "reset passengers")
     if re.search(
-        r"\b(?:clear|reset|remove|delete|hata|hatao)\s+(?:all|sab|sabhi|saare)\s*(?:passengers?|pax)?\b"
-        r"|\b(?:all|sab|sabhi|saare)\s+(?:passengers?|pax)\s+(?:clear|reset|remove|delete|hata|hatao|hata\s*do)\b",
+        r"\b(?:clear|reset|remove|delete|hata|hatao)\s+(?:all|sab|sabhi|saare|sare)\s*(?:passengers?|pax)?\b"
+        r"|\b(?:all|sab|sabhi|saare|sare)\s+(?:passengers?|pax)?\s*(?:clear|reset|remove|delete|hata|hatao|hata\s*do)\b",
         lower,
     ):
         return "BOOKING_FORM_EDIT", {"type": "REPLACE_PASSENGERS", "passengers": [], "updates": {}}
@@ -920,13 +932,13 @@ def extract_active_booking_form_action(
     if updates:
         return "BOOKING_FORM_EDIT", {"type": "UPDATE_FORM", **updates}
 
-    # 6. User asked to edit OR inspect current form ("edit", "edit kro form", "kya bhara hai", "form dikhao")
-    if re.search(r"\b(edit|change|update|modify|badal|bhar|fill|dikhao|show|check|status|bhara)\b", lower) and (
-        len(raw.split()) <= 3
-        or re.search(
-            r"\b(form|details?|passenger|pax|booking|isko|isse|ye|yeh|kro|karo|krdo|kardo|karna|krna|kya|abhi)\b",
-            lower,
-        )
+    # 6. User explicitly asked to edit OR inspect the active booking form
+    #    (Careful: NEVER hijack generic "split check kro" or "agla din check kro"!)
+    if re.fullmatch(r"(?:edit|edit\s*form|form\s*edit|edit\s*(?:karo|kro|krdo|kardo))[\s!.]*", lower):
+        return "BOOKING_FORM_EDIT_HELP", {"type": "EDIT_HELP"}
+    if re.search(r"\b(edit|change|update|modify|badal|bhar|fill|dikhao|show|check|status|bhara)\b", lower) and re.search(
+        r"\b(form|passenger|passengers|pax|booking\s*form|kya\s+bhara|details\s+dikhao|form\s+status)\b",
+        lower,
     ):
         return "BOOKING_FORM_EDIT_HELP", {"type": "EDIT_HELP"}
 
