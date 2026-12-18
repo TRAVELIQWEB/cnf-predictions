@@ -1,0 +1,33 @@
+# Optional Level 2 Local CPU LLM Container for Open-Ended Casual Conversations
+# Safely isolated at max 2 CPUs & 3 GB RAM so main confirm-prob prediction workers are never impacted.
+#
+# Quick Start on VPS (15 GB RAM):
+#   1. docker compose -f docker-compose.llm.yml up -d
+#   2. docker exec -it rail-local-llm ollama pull qwen2.5:1.5b
+#   3. Set env on confirm-prob container:
+#        LOCAL_LLM_URL=http://rail-local-llm:11434
+#        LOCAL_LLM_MODEL=qwen2.5:1.5b
+#        LOCAL_LLM_TIMEOUT_SECONDS=4.5
+#        LOCAL_LLM_MAX_CONCURRENCY=2
+
+services:
+  rail-local-llm:
+    image: ollama/ollama:latest
+    container_name: rail-local-llm
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ollama_models:/root/.ollama
+    environment:
+      - OLLAMA_NUM_PARALLEL=2
+      - OLLAMA_MAX_LOADED_MODELS=1
+      - OLLAMA_KEEP_ALIVE=30m
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 3G
+
+volumes:
+  ollama_models:

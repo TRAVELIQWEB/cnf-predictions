@@ -18,10 +18,15 @@ from app.config import (
     API_KEY,
     APP_ENV,
     CONVERSATION_MODEL_PATH,
+    LOCAL_LLM_MAX_CONCURRENCY,
+    LOCAL_LLM_MODEL,
+    LOCAL_LLM_TIMEOUT_SECONDS,
+    LOCAL_LLM_URL,
     MODEL_PATH,
     SEARCH_MODEL_PATH,
 )
 from app.conversation_store import ConversationModelStore
+from app.local_llm_client import LocalLLMClient
 from app.converter import convert_prediction_fields, is_closed_booking_status
 from app.features import (
     availability_request_to_features,
@@ -93,6 +98,12 @@ def create_app(
     application.state.model_store = store
     application.state.search_model_store = search_store
     application.state.conversation_model_store = conv_store
+    application.state.local_llm_client = LocalLLMClient(
+        base_url=LOCAL_LLM_URL,
+        model=LOCAL_LLM_MODEL,
+        timeout_seconds=LOCAL_LLM_TIMEOUT_SECONDS,
+        max_concurrency=LOCAL_LLM_MAX_CONCURRENCY,
+    )
 
     async def require_api_key(
         x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
@@ -489,11 +500,16 @@ def create_app(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="No trained conversation model is loaded",
             )
+        llm_client: LocalLLMClient | None = getattr(
+            request.app.state, "local_llm_client", None
+        )
         res = c_store.converse(
             payload.prompt,
             user_name=payload.userName,
             has_previous_results=payload.hasPreviousResults,
             previous_route_label=payload.previousRouteLabel,
+            recent_turns=[t.model_dump() for t in payload.recentTurns],
+            local_llm_client=llm_client,
         )
         return ChatConverseResponse(**res)
 

@@ -16,11 +16,11 @@ except Exception:
 
 _DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
 _HINGLISH_MARKERS = re.compile(
-    r"\b(namaste|namaskar|kaise|kya|haal|bhai|yaar|shukriya|dhanyawad|krdo|kardo|karo|btao|batao|dikhao|chahiye|sabse|sasta|tez|wala|wali|pehli|dusri|teesri|kal|parso|aaj|se|tak|me|mein|kitne|baje|hota|hai|ho|karu|karna|mujhe|hum|aap|milte|alvida|kuch|bhi|samajh|nahi|nhi)\b",
+    r"\b(namaste|namaskar|kaise|kya|haal|bhai|yaar|shukriya|dhanyawad|krdo|kardo|karo|btao|batao|dikhao|chahiye|sabse|sasta|tez|wala|wali|pehli|dusri|teesri|kal|parso|aaj|se|tak|me|mein|kitne|baje|hota|hai|ho|karu|karna|mujhe|hum|aap|milte|alvida|kuch|bhi|samajh|nahi|nhi|theek|thik|mast|badhiya|bore|thak|ghumne|jaun|sunao|baan|haan|rehne|chhodo|kaam|rush)\b",
     re.IGNORECASE,
 )
 _MARATHI_MARKERS = re.compile(
-    r"(?:नमस्कार|कसा आहेस|कसे आहात|मला|पुणे|बुक करा|कोणती|(?:^|\s)ते(?:\s|$)|(?:^|\s)पासून(?:\s|$))",
+    r"(?:नमस्कार|कसा आहेस|कसे आहात|मला|पुणे|बुक करा|कोणती|(?:^|\s)ते(?:\s|$)|(?:^|\s)पासून(?:\s|$)|मराठी)",
 )
 
 _CLASS_PATTERNS: list[tuple[str, str]] = [
@@ -38,27 +38,42 @@ _BOOK_VERB_RE = re.compile(
     r"\b(book|booking|krdo|kardo|kar\s*do|book\s*karo|book\s*kro|book\s*kr|book\s*kar\s*de|proceed|confirm\s*krdo|confirm\s*kardo|ticket\s*bana\s*do|बुक\s*कर|बुक\s*करो|बुक\s*करा)\b",
     re.IGNORECASE,
 )
-_BOOK_TARGET_RE = re.compile(
-    r"\b(ye\s*wala|yeh\s*wala|ye\s*wali|yeh\s*wali|this\s*one|this\s*train|iski|iska|first|1st|pehli|pahli|pehla|second|2nd|dusri|doosri|dusra|third|3rd|teesri|tisri|fourth|4th|chauthi|best|top|cheapest|sasta|sasti|fastest|tez|earliest|split|pnr\s*1|pnr\s*2|\d{5}|पहली|दूसरी|यह\s*वाला|ये\s*वाला)\b",
-    re.IGNORECASE,
-)
 _GREETING_EXACT_RE = re.compile(
-    r"^(?:h+i+|h+e+y+|h+e+l+o+|hlo|hii+|namaste|namaskar|namaskaar|pranam|ram\s*ram|radhe\s*radhe|jai\s*shree\s*ram|good\s*(?:morning|afternoon|evening|night)|gm|gn|yo|sup|नमस्ते|नमस्कार|हेलो|हाय|प्रणाम|राम\s*राम|सुप्रभात)[\s!.,?🙏😊]*$",
+    r"^(?:h+i+|h+e+y+|h+e+l+o+|hlo|hii+|namaste|namaskar|namaskaar|pranam|ram\s*ram|radhe\s*radhe|jai\s*shree\s*ram|good\s*(?:morning|afternoon|evening|night)|gm|gn|yo|sup|नमस्ते|नमस्कार|हेलो|हाय|प्रणाम|राम\s*राम|सुप्रभात)[\s!.,?🙏😊👋]*$",
     re.IGNORECASE,
 )
 _ROUTE_PATTERN_RE = re.compile(
-    r"(?:\b[a-z\u0900-\u097F]{2,}\s+(?:to|se|from|->|→|ते|से)\s+[a-z\u0900-\u097F]{2,}\b|\b\d{10}\b|\b\d{5}\s*chart\b)",
+    r"(?:\b[a-z\u0900-\u097F]{2,}\s+(?:to|se|from|->|→|ते|से)\s+[a-z\u0900-\u097F]{2,}\b|\b\d{10}\b|\b\d{5}\s*(?:chart|चार्ट)\b)",
+    re.IGNORECASE,
+)
+_SPLIT_FAQ_QUESTION_RE = re.compile(
+    r"\b(kya\s*hota|kya\s*hai|what\s*is|how\s*does|explain|kaise\s*kaam|safe\s*hai|meaning|rule|rules|क्या\s*होता|कैसे\s*काम)\b",
+    re.IGNORECASE,
+)
+_SPLIT_ACTION_RE = re.compile(
+    r"\b(split|2\s*pnr|break\s*journey|jugaad|jugad|connecting|nearby|स्प्लिट|जुगाड़)\b",
     re.IGNORECASE,
 )
 
 
-def _detect_language(text: str) -> str:
+def _detect_language(text: str, recent_turns: list[dict[str, Any]] | None = None) -> str:
     if _MARATHI_MARKERS.search(text):
         return "mr"
     if _DEVANAGARI_RE.search(text):
         return "hi"
     if _HINGLISH_MARKERS.search(text):
         return "hinglish"
+    # Respect explicit language lock from a recent user turn
+    for turn in reversed(recent_turns or []):
+        if turn.get("role") == "user":
+            t = str(turn.get("text") or "").lower()
+            if "hindi me" in t or "हिंदी में" in t:
+                return "hi"
+            if "marathi" in t or "मराठी" in t:
+                return "mr"
+            if "english me" in t or "in english" in t:
+                return "en"
+            break
     return "en"
 
 
@@ -91,20 +106,28 @@ def _clean_user_name(user_name: str | None) -> str:
     return first[0].upper() + first[1:].lower() if first.isascii() else first
 
 
-def _pick_variant(seed_text: str, options: list[str]) -> str:
+def _pick_non_repeating_variant(
+    seed_text: str,
+    options: list[str],
+    recent_turns: list[dict[str, Any]] | None = None,
+) -> str:
     if not options:
         return ""
+    recent_asst = {
+        str(t.get("text") or "").strip()[:80]
+        for t in (recent_turns or [])[-6:]
+        if t.get("role") == "assistant"
+    }
+    fresh = [opt for opt in options if opt.strip()[:80] not in recent_asst]
+    pool = fresh or options
     h = int(hashlib.md5(seed_text.encode("utf-8", errors="ignore")).hexdigest()[:8], 16)
-    return options[h % len(options)]
+    return pool[h % len(pool)]
 
 
 def extract_booking_action(prompt: str) -> dict[str, Any] | None:
-    """Extract structured auto-booking intent from prompts like:
-    'ye wala book krdo', 'first train 3A book karo', '12952 sleeper book krdo', 'sabse sasta book krdo'."""
     text = prompt.strip()
     if not _BOOK_VERB_RE.search(text):
         return None
-    # Do not treat a full route search ("Delhi se Jodhpur kal 3A book karna hai") as direct book-of-existing-card
     if _ROUTE_PATTERN_RE.search(text):
         return None
 
@@ -126,10 +149,10 @@ def extract_booking_action(prompt: str) -> dict[str, Any] | None:
         selector = "fastest"
     elif re.search(r"\b(earliest|sabse\s*pehle|subah\s*wali)\b", lower):
         selector = "earliest"
-    elif re.search(r"\b(split|2\s*pnr|pnr\s*1)\b", lower):
-        selector = "split_pnr1"
     elif re.search(r"\b(pnr\s*2)\b", lower):
         selector = "split_pnr2"
+    elif re.search(r"\b(split|2\s*pnr|pnr\s*1)\b", lower):
+        selector = "split_pnr1"
     elif re.search(r"\b(fourth|4th|chauthi|chautha|चौथी)\b", lower):
         ordinal = 4
     elif re.search(r"\b(third|3rd|teesri|tisri|teesra|तीसरी)\b", lower):
@@ -141,9 +164,14 @@ def extract_booking_action(prompt: str) -> dict[str, Any] | None:
         lower,
     ):
         ordinal = 1
-        selector = "best" if re.search(r"\b(best|top|ye\s*wala|yeh\s*wala|this\s*one|ये\s*वाला|यह\s*वाला)\b", lower) else None
+        selector = (
+            "highlighted_or_best"
+            if re.search(
+                r"\b(ye\s*wala|yeh\s*wala|this\s*one|ये\s*वाला|यह\s*वाला)\b", lower
+            )
+            else "best"
+        )
 
-    # Extract optional train name fragment if user named a train (e.g., "ranikhet book krdo")
     name_hint: str | None = None
     if not train_number and not ordinal and not selector:
         cleaned = re.sub(
@@ -157,9 +185,8 @@ def extract_booking_action(prompt: str) -> dict[str, Any] | None:
             name_hint = cleaned
 
     if not train_number and not ordinal and not selector and not name_hint:
-        # Generic "book krdo" / "book this" defaults to top best train
         ordinal = 1
-        selector = "best"
+        selector = "highlighted_or_best"
 
     return {
         "action": "OPEN_BOOKING_MODAL",
@@ -210,10 +237,10 @@ def build_default_choices(lang: str) -> list[dict[str, str]]:
                 "prompt": "Delhi se Jaipur kal 3A, Rahul Sharma 32 M lower, 9876543210",
             },
             {
-                "category": "IRCTC नियम व मदद",
-                "title": "तत्काल टाइमिंग और WL नियम जानें",
+                "category": "IRCTC एजेंट नियम",
+                "title": "एजेंट तत्काल टाइमिंग (10:30 / 11:30)",
                 "subtitle": "Tatkal, GNWL/RLWL, चार्ट टाइम व रिफंड",
-                "prompt": "Tatkal kitne baje khulta hai?",
+                "prompt": "Agent ke liye tatkal kab khulta hai?",
             },
         ]
     if lang == "en":
@@ -237,10 +264,10 @@ def build_default_choices(lang: str) -> list[dict[str, str]]:
                 "prompt": "Delhi to Jaipur tomorrow 3A, Rahul Sharma 32 M lower, 9876543210",
             },
             {
-                "category": "IRCTC Rules & FAQs",
-                "title": "Tatkal timings, WL chances & refund rules",
-                "subtitle": "Instant answers on Tatkal, charting & GNWL/RLWL",
-                "prompt": "What are IRCTC Tatkal booking timings?",
+                "category": "IRCTC Agent Rules",
+                "title": "Agent Tatkal timings, WL & refunds",
+                "subtitle": "Instant answers on 10:30/11:30 Tatkal & charting",
+                "prompt": "What are IRCTC Agent Tatkal timings?",
             },
         ]
     return [
@@ -263,21 +290,21 @@ def build_default_choices(lang: str) -> list[dict[str, str]]:
             "prompt": "Delhi se Jaipur kal 3A, Rahul Sharma 32 M lower, 9876543210",
         },
         {
-            "category": "IRCTC Rules & Help",
-            "title": "Tatkal timing, Chart time & WL rules",
-            "subtitle": "Tatkal, GNWL/RLWL/PQWL aur cancellation refund jankari",
-            "prompt": "Tatkal kitne baje khulta hai?",
+            "category": "IRCTC Agent Help",
+            "title": "Agent Tatkal timing, Chart & WL rules",
+            "subtitle": "10:30/11:30 Tatkal, GNWL/RLWL aur cancellation refund",
+            "prompt": "Agent ke liye tatkal kab khulta hai?",
         },
     ]
 
 
 class RailConversationModel:
-    """100% local, CPU-fast (~1-2 ms), zero-sklearn portable conversational intent model."""
+    """Level 1 (27-intent multi-turn portable model, ~2ms) + optional Level 2 local CPU LLM hook."""
 
     def __init__(self) -> None:
         self.vectorizer_: PortableWordCharVectorizer | None = None
         self.intent_clf_: PortableLinearClassifier | None = None
-        self.model_version: str = "conv-v1"
+        self.model_version: str = "conv-v2"
         self.trained_at: str = ""
         self.metrics: dict[str, Any] = {}
 
@@ -296,12 +323,24 @@ class RailConversationModel:
         user_name: str | None = None,
         has_previous_results: bool = False,
         previous_route_label: str | None = None,
+        recent_turns: list[dict[str, Any]] | None = None,
+        local_llm_client: Any = None,
     ) -> dict[str, Any]:
         raw = (prompt or "").strip()
-        lang = _detect_language(raw)
+        turns = recent_turns or []
+        lang = _detect_language(raw, turns)
         name = _clean_user_name(user_name)
         name_suffix = f" {name}" if name else ""
         greeting_time = _ist_greeting_phrase(lang)
+        turn_count = len(turns)
+        seed = f"{raw.lower()}|{name}|{turn_count}"
+
+        last_asst_turn = next(
+            (t for t in reversed(turns) if t.get("role") == "assistant"),
+            None,
+        )
+        last_asst_intent = str((last_asst_turn or {}).get("intent") or "")
+        last_asst_text = str((last_asst_turn or {}).get("text") or "").lower()
 
         # 1. Fast exact greeting check
         if _GREETING_EXACT_RE.match(raw):
@@ -309,8 +348,10 @@ class RailConversationModel:
         # 2. Fast booking command check when user already has search results
         elif has_previous_results and _BOOK_VERB_RE.search(raw) and not _ROUTE_PATTERN_RE.search(raw):
             intent, conf = "BOOK_COMMAND", 0.97
-        # 3. Clear route / 10-digit PNR / 5-digit chart query -> hand directly to search pipeline
-        elif _ROUTE_PATTERN_RE.search(raw):
+        # 3. Clear route / 10-digit PNR / 5-digit chart / split-search action -> hand directly to search pipeline
+        elif _ROUTE_PATTERN_RE.search(raw) or (
+            _SPLIT_ACTION_RE.search(raw) and not _SPLIT_FAQ_QUESTION_RE.search(raw)
+        ):
             return {
                 "handled": False,
                 "intent": "TRAIN_SEARCH",
@@ -321,11 +362,11 @@ class RailConversationModel:
                 "suggestedChoices": [],
                 "bookingAction": None,
                 "resultQaType": None,
+                "responseSource": "router",
             }
         else:
             intent, conf = self.predict_intent(raw)
 
-        # If model thinks it's a train search with reasonable confidence, pass to search_nlu_model
         if intent == "TRAIN_SEARCH" and conf >= 0.45:
             return {
                 "handled": False,
@@ -337,64 +378,330 @@ class RailConversationModel:
                 "suggestedChoices": [],
                 "bookingAction": None,
                 "resultQaType": None,
+                "responseSource": "router",
             }
 
-        # Low-confidence ambiguous input -> treat as UNKNOWN and show friendly selectable examples!
-        if conf < 0.42 and intent not in {"GREETING", "BOOK_COMMAND"}:
+        if conf < 0.40 and intent not in {"GREETING", "BOOK_COMMAND"}:
             intent = "OFF_TOPIC_UNKNOWN"
 
         booking_action: dict[str, Any] | None = None
         result_qa_type: str | None = None
         suggested_choices: list[dict[str, str]] = []
         quick_suggestions: list[str] = []
+        response_source = "conversation_model"
         reply = ""
 
         if intent == "GREETING":
             if lang == "hi":
-                reply = _pick_variant(
-                    raw + name,
+                reply = _pick_non_repeating_variant(
+                    seed,
                     [
-                        f"{greeting_time}{name_suffix}! 😊 मैं आपका AI Rail Assistant हूँ। कृपया अपनी यात्रा की जानकारी लिखें (जैसे: कहाँ से कहाँ, तारीख और क्लास) — मैं आपके लिए सबसे अच्छी कन्फर्म ट्रेन और 2-PNR स्प्लिट ऑप्शन ढूँढ दूँगा।",
-                        f"नमस्ते{name_suffix}! 👋 बताइए कहाँ से कहाँ की ट्रेन देखनी है? आप तारीख, क्लास या पैसेंजर डिटेल्स एक साथ लिख सकते हैं — मैं तुरंत बेस्ट कन्फर्म टिकट सुझाऊँगा।",
+                        f"{greeting_time}{name_suffix}! 😊 कैसे हैं आप? बताइए आज कहाँ की यात्रा प्लान करनी है या बस थोड़ा गपशप करना है?",
+                        f"नमस्ते{name_suffix}! 👋 मैं आपका AI Rail Assistant हूँ। सब बढ़िया चल रहा है? जब चाहें रूट और तारीख लिखें — मैं बेस्ट कन्फर्म ट्रेन ढूँढ दूँगा।",
                     ],
+                    turns,
                 )
             elif lang == "mr":
-                reply = f"{greeting_time}{name_suffix}! 😊 मी तुमचा AI Rail Assistant आहे. कृपया तुमचा प्रवास सांगा (कुठून कुठे, तारीख आणि क्लास) — मी तुम्हाला सर्वोत्तम कन्फर्म ट्रेन सुचवतो!"
+                reply = f"{greeting_time}{name_suffix}! 😊 कसे आहात? आज कुठल्या प्रवासाचा प्लॅन आहे का? तुमचा रूट आणि तारीख सांगा, मी सर्वोत्तम कन्फर्म ट्रेन सुचवतो!"
             elif lang == "en":
-                reply = _pick_variant(
-                    raw + name,
+                reply = _pick_non_repeating_variant(
+                    seed,
                     [
-                        f"Hello{name_suffix}! {greeting_time} 😊 Please share your journey details (From → To, travel date & preferred class) — I'll recommend the best confirmed trains and 2-PNR split options for you!",
-                        f"Hi{name_suffix}! 👋 Ready to plan a train trip? Just type your route and date (e.g. 'Delhi to Jodhpur tomorrow 3A') and I'll find the best confirmed seats right away.",
+                        f"Hello{name_suffix}! {greeting_time} 😊 How's your day going? Whenever you're ready, share your journey details (From → To & date) and I'll find the best confirmed trains for you!",
+                        f"Hi{name_suffix}! 👋 Great to see you! How are you doing today? Feel free to chat or drop a route like `Delhi to Jodhpur tomorrow 3A` anytime.",
                     ],
+                    turns,
                 )
             else:
-                reply = _pick_variant(
-                    raw + name,
+                reply = _pick_non_repeating_variant(
+                    seed,
                     [
-                        f"Hello{name_suffix}! {greeting_time} 😊 Apni journey details batayein (From → To, date aur class) — main aapke liye best confirmed trains aur 2-PNR split options recommend kar dunga!",
-                        f"Namaste{name_suffix}! 👋 Kahan se kahan jana hai aur kis date ko? Bas apna route type karein, main turant live confirmed seats aur best train options nikal deta hoon.",
+                        f"Hello{name_suffix}! {greeting_time} 😊 Kaise hain aap? Aaj kahan ki journey plan karni hai, ya bas thoda casual baat karni hai?",
+                        f"Namaste{name_suffix}! 👋 Kaise chal raha hai sab? Koi train search karni ho, 2-PNR split dekhna ho, ya koi IRCTC sawal ho — bilkul befikr ho kar puchhein!",
                     ],
+                    turns,
                 )
             suggested_choices = build_default_choices(lang)
             quick_suggestions = [
+                "Main theek hoon, tum kaise ho?",
                 "Delhi se Jodhpur kal SL 3A",
-                "Delhi se Mumbai kal 3A split",
-                "Tatkal kitne baje khulta hai?",
+                "Weekend trip suggest karo",
             ]
 
         elif intent == "HOW_ARE_YOU":
             if lang == "en":
-                reply = f"I'm doing great{name_suffix}, thanks for asking! 😊 Tell me where you're travelling next — I can find confirmed trains, 2-PNR split tickets, PNR status, or charting times in seconds."
+                reply = _pick_non_repeating_variant(
+                    seed,
+                    [
+                        f"I'm doing great{name_suffix}, thanks for asking! 😊 Always energized and ready to hunt down confirmed seats. How are you doing today?",
+                        f"All good on my tracks{name_suffix}! 🚆 How's work and your day going so far?",
+                    ],
+                    turns,
+                )
             elif lang == "hi":
-                reply = f"मैं बिल्कुल बढ़िया हूँ{name_suffix}, पूछने के लिए धन्यवाद! 😊 बताइए आज कहाँ की ट्रेन चेक करनी है? मैं लाइव कन्फर्म सीट, 2-PNR स्प्लिट और PNR स्टेटस तुरंत बता सकता हूँ।"
+                reply = f"मैं बिल्कुल बढ़िया हूँ{name_suffix}, पूछने के लिए धन्यवाद! 😊 आप बताइए कैसे हैं? आज काम कैसा चल रहा है या कहीं घूमने का प्लान है?"
             else:
-                reply = f"Main bilkul mast hoon{name_suffix}, puchhne ke liye shukriya! 😊 Bataiye aaj kahan ki train check karni hai? Route aur date likhein, abhi best confirmed tickets nikal deta hoon."
+                reply = _pick_non_repeating_variant(
+                    seed,
+                    [
+                        f"Main bilkul mast hoon{name_suffix}, puchhne ke liye shukriya! 😊 Aap bataiye kaise hain? Aaj kaam ka rush kaisa chal raha hai?",
+                        f"Ekdam fit aur ready{name_suffix}! 🚆 Aap sunaiye — sab badhiya chal raha hai? Koi trip plan hai ya bas thoda break le rahe hain?",
+                    ],
+                    turns,
+                )
             quick_suggestions = [
+                "Main bhi theek hoon",
+                "Aaj bahut kaam hai yaar",
+                "Weekend trip suggest karo",
                 "Delhi se Jaipur kal 3A",
-                "Delhi se Jodhpur parso SL",
-                "Kya-kya kar sakte ho?",
             ]
+
+        elif intent == "USER_FEELING_GOOD":
+            if lang == "en":
+                reply = _pick_non_repeating_variant(
+                    seed,
+                    [
+                        f"Awesome to hear that{name_suffix}! 😊 Love the positive energy. Are we planning a train trip today, or just catching up?",
+                        f"Glad everything's going smoothly{name_suffix}! 🙌 Let me know if you want travel ideas, a quick railway joke, or live train availability.",
+                    ],
+                    turns,
+                )
+            else:
+                reply = _pick_non_repeating_variant(
+                    seed,
+                    [
+                        f"Sunkar bahut achha laga{name_suffix}! 😊 Hamesha aise hi mast rahiye. Bataiye aaj koi train booking dekhni hai, weekend trip plan karna hai, ya bas gup-shup?",
+                        f"Bahut badhiya{name_suffix}! 🙌 Chaliye bataiye — aaj koi route check karein, koi funny railway joke sunau, ya ghumne ki jagah suggest karoon?",
+                    ],
+                    turns,
+                )
+            quick_suggestions = [
+                "Weekend trip suggest karo",
+                "Ek railway joke sunao",
+                "Delhi se Jodhpur kal 3A",
+            ]
+
+        elif intent == "USER_FEELING_TIRED":
+            if lang == "en":
+                reply = _pick_non_repeating_variant(
+                    seed,
+                    [
+                        f"Take a deep breath{name_suffix} — sounds like a heavy day! ☕ Grab a cup of chai/coffee and take a 5-minute break. Want a quick laugh or a weekend getaway idea to recharge?",
+                        f"I hear you{name_suffix}, busy days can really drain you. Let me handle the heavy lifting on train searches today — or I can suggest a peaceful weekend hill trip!",
+                    ],
+                    turns,
+                )
+            else:
+                reply = _pick_non_repeating_variant(
+                    seed,
+                    [
+                        f"Arre{name_suffix}, lagta hai aaj din kaafi hectic raha! ☕ Ek garam chai ka break le lijiye — kaam ka stress kam karne ke liye main hoon na. Koi funny joke sunau ya ek mast weekend getaway suggest karoon?",
+                        f"Samajh sakta hoon{name_suffix}, kabhi-kabhi thakan aur rush zyada ho jata hai. Thoda relax kijiye — chahein to bas baatein kar lete hain, ya ek chhoti si trip plan karte hain!",
+                    ],
+                    turns,
+                )
+            quick_suggestions = [
+                "Ek joke sunao",
+                "Weekend trip suggest karo",
+                "Bas aise hi baat karni hai",
+            ]
+
+        elif intent == "CASUAL_CHITCHAT":
+            llm_reply = (
+                local_llm_client.generate_casual_reply(
+                    prompt=raw,
+                    user_name=name,
+                    language=lang,
+                    recent_turns=turns,
+                )
+                if local_llm_client is not None and getattr(local_llm_client, "enabled", False)
+                else None
+            )
+            if llm_reply:
+                reply = llm_reply
+                response_source = "local_llm"
+            elif lang == "en":
+                reply = _pick_non_repeating_variant(
+                    seed,
+                    [
+                        f"Haha I'm always up for a good chat{name_suffix}! 😊 Between finding confirmed seats and tracking trains, talking to you is the best part of my day. What's on your mind?",
+                        f"No rush at all{name_suffix}! Tell me — if you could hop on any train right now for a 3-day vacation, mountains or beaches?",
+                    ],
+                    turns,
+                )
+            else:
+                reply = _pick_non_repeating_variant(
+                    seed,
+                    [
+                        f"Haha bilkul{name_suffix}, main hamesha ready hoon baatein karne ke liye! 😊 Waise sach batao — agar abhi 3 din ki chutti mil jaye, to **pahad (Shimla/Rishikesh)** jaoge ya **Rajasthan/Goa**?",
+                        f"Koi dikkat nahi{name_suffix}, thoda halka-phulka chat bhi zaroori hai! 😄 Batao aaj kya chal raha hai dimaag me — koi joke sunau, trip idea du, ya koi interesting railway fact?",
+                    ],
+                    turns,
+                )
+            quick_suggestions = [
+                "Pahad (Hill station) suggest karo",
+                "Ek railway joke sunao",
+                "Rajasthan trip ideas",
+            ]
+
+        elif intent == "TRAVEL_IDEAS":
+            lower = raw.lower()
+            if re.search(r"\b(hill|pahad|mountain|snow|manali|shimla|rishikesh|dehradun|kashmir)\b", lower):
+                reply = (
+                    f"Pahadon ke liye train se ye jagah sabse best hain{name_suffix} 🏔️:\n"
+                    "• **Rishikesh / Haridwar (`YNRK` / `HW`):** Weekend getaway, Ganga Aarti & rafting (Delhi se sirf 4–5 hrs)\n"
+                    "• **Shimla (via Kalka `KLK`):** Toy train heritage ride + pleasant weather\n"
+                    "• **Dehradun / Mussoorie (`DDN`):** Shatabdi / Vande Bharat se super comfortable journey\n"
+                    "• **Katra / Vaishno Devi (`SVDK`):** Vande Bharat se fast & scenic!\n"
+                    "Batao kis station ki trains check karoon?"
+                )
+                quick_suggestions = [
+                    "Delhi se Haridwar kal CC",
+                    "Delhi se Dehradun kal 3A",
+                    "Delhi se Katra kal 3A",
+                ]
+            elif re.search(r"\b(mandir|temple|religious|darshan|ayodhya|varanasi|banaras|ujjain|tirupati|puri)\b", lower):
+                reply = (
+                    f"Religious / Darshan trips ke liye top train routes{name_suffix} 🙏:\n"
+                    "• **Ayodhya Dham (`AYC`):** Vande Bharat & direct express trains\n"
+                    "• **Varanasi (`BSB`):** Kashi Vishwanath darshan + Ganga Aarti\n"
+                    "• **Ujjain (`UJN`):** Mahakaleshwar Jyotirlinga (overnight trains from Delhi/Mumbai)\n"
+                    "• **Tirupati (`TPTY`) / Puri (`PURI`):** Iconic family pilgrimage routes\n"
+                    "Kis destination ki train dekhni hai?"
+                )
+                quick_suggestions = [
+                    "Delhi se Ayodhya kal 3A",
+                    "Delhi se Varanasi kal 3A",
+                    "Delhi se Ujjain kal 3A",
+                ]
+            else:
+                reply = (
+                    f"Best train-friendly trip ideas in India{name_suffix} 🚆✨:\n"
+                    "• **Weekend Royal Trip:** **Jaipur (`JP`)** ya **Udaipur (`UDZ`)** ya **Jodhpur (`JU`)** — forts, food & overnight trains!\n"
+                    "• **Beach & Chill:** **Goa (`MAO`)** — Konkan Railway ka scenic route zabardast hai!\n"
+                    "• **Peace & Hills:** **Rishikesh (`YNRK`)** ya **Dehradun (`DDN`)** — 4–6 hrs me pahunch jao.\n"
+                    "• **Spiritual:** **Varanasi (`BSB`)** ya **Ayodhya (`AYC`)**.\n"
+                    "Inme se kisi ek ka naam bolo, abhi live trains aur fares nikal deta hoon!"
+                )
+                quick_suggestions = [
+                    "Delhi se Jaipur kal 3A",
+                    "Delhi se Udaipur kal 3A",
+                    "Mumbai se Goa kal 3A",
+                    "Delhi se Varanasi kal 3A",
+                ]
+
+        elif intent == "COMPLIMENT_BOT":
+            reply = _pick_non_repeating_variant(
+                seed,
+                [
+                    f"Arre thank you so much{name_suffix}! 😊 Aapke feedback se mera processor aur fast chalne laga! Batao ab next kya amazing karein?",
+                    f"Shukriya{name_suffix}! 🙌 Bas koshish rehti hai ki aapko sabse fast aur clean ticket experience mile. Aur kuch help chahiye ho to bolo!",
+                ]
+                if lang != "en"
+                else [
+                    f"Thank you so much{name_suffix}! 😊 That really makes my circuits happy! What should we tackle next?",
+                    f"Appreciate that{name_suffix}! 🙌 Always here to make your bookings faster and smoother.",
+                ],
+                turns,
+            )
+            quick_suggestions = ["Delhi se Jodhpur kal 3A", "Ek joke sunao"]
+
+        elif intent == "BOT_PERSONALITY":
+            reply = _pick_non_repeating_variant(
+                seed,
+                [
+                    f"Main hoon aapka **AI Rail Assistant**{name_suffix} 🤖🚆 — Indian Railways ka smart travel dost! Neend nahi aati, chai nahi peeta, bas 24×7 confirmed seats, 2-PNR split aur live PNR dhoondhta rehta hoon. Aap bataiye kya seva karoon?",
+                    f"Naam: **AI Rail Assistant**, Kaam: Confirmed seats dhoondhna aur travel agents ki zindagi aasan banana! 😄 100% local server par chalta hoon, super fast speed ke saath.",
+                ]
+                if lang != "en"
+                else [
+                    f"I'm your **AI Rail Assistant**{name_suffix} 🤖🚆 — a 24×7 Indian Railways smart companion built to find confirmed seats, 2-PNR splits, live PNR & charting times in milliseconds!",
+                ],
+                turns,
+            )
+            quick_suggestions = ["Kya-kya kar sakte ho?", "Ek railway joke sunao", "Delhi se Mumbai kal 3A"]
+
+        elif intent == "JOKE_SHAYARI":
+            reply = _pick_non_repeating_variant(
+                seed,
+                [
+                    f"Ek classic Indian Railways joke suno{name_suffix} 😄:\n**Passenger:** Bhai sahab, ye train time par kyun nahi chalti?\n**TT:** Sir, agar train time par chalne lagi, to log 'Side Lower' aur 'Chai-Samosa' ki yaadein kaise banayenge!\n😂 Ek aur sunau ya koi train search karein?",
+                    f"Chalo ek mast Railway Shayari{name_suffix} 🚆✨:\n*\"Zindagi bhi Indian Railways ke WL ticket jaisi hai dost...*\n*Chart banne se pehle ummeed mat chhodna, kya pata RAC se seedha Side Lower mil jaye!\"* 😄",
+                    f"Travel Agent special joke{name_suffix} 😂:\n*10:29 AM par internet speed = Rocket 🚀*\n*10:30 AM Tatkal khulte hi internet speed = Bullocks cart 🐂*\n(Tabhi to main pehle hi confirmed 2-PNR Split dhoondh kar rakhta hoon!)",
+                ],
+                turns,
+            )
+            quick_suggestions = ["Ek aur joke sunao", "Delhi se Jodhpur kal 3A split", "Weekend trip suggest karo"]
+
+        elif intent == "AGENT_WORK_BANTER":
+            reply = _pick_non_repeating_variant(
+                seed,
+                [
+                    f"Bilkul samajh sakta hoon{name_suffix}! 😅 Tatkal rush aur impatient clients sambhalna aasan nahi hota — bas mujhe unka WhatsApp message (6 passengers + mobile) seedha paste kar diya karo, main turant trains, confirmed 2-PNR split aur 1-click auto-fill ready kar dunga!",
+                    f"Agent life ka asli struggle yahi hai{name_suffix} 💪 — subah 10:30 / 11:30 Tatkal ki bhaag-daud! Koi baat nahi, aap bas route paste karo, heavy checking main kar lunga.",
+                ],
+                turns,
+            )
+            quick_suggestions = [
+                "Delhi se Mumbai kal 3A split 2 pnr",
+                "Agent Tatkal timing rules",
+                "Ek joke sunao",
+            ]
+
+        elif intent == "LANGUAGE_PREF":
+            lower = raw.lower()
+            if "english" in lower:
+                lang = "en"
+                reply = f"Done{name_suffix}! I'll chat with you in English from now on 😊 Tell me how I can help — train search, 2-PNR split, PNR, or just a quick chat!"
+            elif "marathi" in lower or "मराठी" in raw:
+                lang = "mr"
+                reply = f"नक्कीच{name_suffix}! आता आपण मराठीत बोलूया 😊 तुमचा प्रवास कुठून कुठे आहे ते सांगा!"
+            elif "hindi" in lower or "हिंदी" in raw:
+                lang = "hi"
+                reply = f"बिल्कुल{name_suffix}! अब हम हिंदी में बात करेंगे 😊 बताइए आज कहाँ की ट्रेन देखनी है या क्या पूछना है?"
+            else:
+                lang = "hinglish"
+                reply = f"Done{name_suffix}! Ab Hinglish me baat karenge 😊 Bataiye kya help chahiye?"
+            quick_suggestions = ["Delhi se Jodhpur kal 3A", "Weekend trip suggest karo"]
+
+        elif intent == "AGREE_CONTINUE":
+            if last_asst_intent == "JOKE_SHAYARI":
+                reply = _pick_non_repeating_variant(
+                    seed + "more",
+                    [
+                        f"Lo ek aur{name_suffix} 😂:\n**Client:** Bhaiya, confirm seat chahiye kal ki, budget ₹200 hai aur Rajdhani me!\n**Agent:** Sir, ₹200 me to station ka platform ticket aur 2 samose milenge — chalo AI se best sasta Sleeper dekhte hain!",
+                        f"Ek aur shayari{name_suffix} 🚆:\n*\"Window seat ho, barish ki boondein hon aur haath me kulhad wali chai...*\n*Bas side wala passenger apna reel full volume par na chalaye!\"* 😂",
+                    ],
+                    turns,
+                )
+                quick_suggestions = ["Delhi se Jaipur kal 3A", "Weekend trip suggest karo"]
+            elif last_asst_intent in {"TRAVEL_IDEAS", "CASUAL_CHITCHAT", "USER_FEELING_GOOD"}:
+                reply = (
+                    f"Chalo badhiya{name_suffix}! Batao **kahan se kahan** aur **kis date** ko dekhna hai? (Jaise: `Delhi se Jaipur kal 3A` ya `Mumbai se Goa parso SL`)"
+                    if lang != "en"
+                    else f"Awesome{name_suffix}! Tell me your **From → To** and **date** (e.g. `Delhi to Jaipur tomorrow 3A`) and I'll check live seats right away!"
+                )
+                quick_suggestions = ["Delhi se Jaipur kal 3A", "Delhi se Jodhpur kal SL 3A", "Mumbai se Goa parso 3A"]
+            elif "confirm" in last_asst_text or has_previous_results:
+                reply = (
+                    f"Done{name_suffix}! Agar upar wali train book karni hai to seedha likhein **`ye wala book krdo`**, ya naya route batayein."
+                    if lang != "en"
+                    else f"Got it{name_suffix}! Say **`book this one`** to open booking for the top train, or share a new route."
+                )
+                quick_suggestions = ["Ye wala book krdo", "Agla din check karo"]
+            else:
+                reply = (
+                    f"Badhiya{name_suffix}! 👍 Bataiye kya search karein ya kis baare me baat karni hai?"
+                    if lang != "en"
+                    else f"Sounds good{name_suffix}! 👍 What would you like to search or chat about?"
+                )
+
+        elif intent == "DISAGREE_NO":
+            reply = (
+                f"Koi baat nahi{name_suffix}! 😊 Jab bhi zaroorat ho — train search, PNR ya bas thodi baat — main yahin hoon."
+                if lang != "en"
+                else f"No problem at all{name_suffix}! 😊 I'm right here whenever you need me."
+            )
 
         elif intent == "CAPABILITIES":
             if lang == "en":
@@ -405,7 +712,7 @@ class RailConversationModel:
                     "• Confirmed 2-PNR Split Journey (Same-Train seat change & Hub connecting)\n"
                     "• Auto-fill up to 6 passengers + mobile directly into Booking\n"
                     "• 10-digit PNR Status & 5-digit Train Charting Time lookup\n"
-                    "• Voice/Chat commands like 'book first train' to open booking instantly!"
+                    "• Chat commands like `book first train`, travel ideas, & friendly conversation!"
                 )
             else:
                 reply = (
@@ -415,13 +722,13 @@ class RailConversationModel:
                     "• Confirmed 2-PNR Split Journey (Same-Train & Hub Connecting)\n"
                     "• 6 Passengers tak details paste karein — booking form me 1-click auto-fill\n"
                     "• 10-digit PNR Status aur 5-digit Train Charting Time\n"
-                    "• Seedha bolein 'ye wala book krdo' ya 'first train book karo' — booking modal khud khul jayega!"
+                    "• Seedha bolein `ye wala book krdo` — booking modal khud khul jayega, aur normal gup-shup bhi!"
                 )
             suggested_choices = build_default_choices(lang)
 
         elif intent == "THANKS":
             if lang == "en":
-                reply = f"You're most welcome{name_suffix}! 😊 Let me know whenever you want to search another route, check PNR, or book a ticket."
+                reply = f"You're most welcome{name_suffix}! 😊 Let me know whenever you want to search another route, check PNR, or just chat."
             elif lang == "hi":
                 reply = f"आपका स्वागत है{name_suffix}! 😊 कोई और ट्रेन, PNR या चार्ट टाइम चेक करना हो तो बस लिख दीजिए।"
             else:
@@ -429,16 +736,16 @@ class RailConversationModel:
             quick_suggestions = (
                 ["Return trip dekho", "Agla din check karo", "New route search"]
                 if has_previous_results
-                else ["Delhi se Jodhpur kal 3A", "Delhi se Mumbai kal SL"]
+                else ["Delhi se Jodhpur kal 3A", "Weekend trip suggest karo"]
             )
 
         elif intent == "GOODBYE":
             if lang == "en":
-                reply = f"Goodbye{name_suffix}! Have a safe and pleasant journey. Come back anytime you need train tickets! 🚆"
+                reply = f"Goodbye{name_suffix}! Have a safe and pleasant journey. Come back anytime! 🚆"
             elif lang == "hi":
-                reply = f"अलविदा{name_suffix}! आपकी यात्रा मंगलमय हो। जब भी ट्रेन टिकट देखना हो, वापस ज़रूर आइएगा! 🚆"
+                reply = f"अलविदा{name_suffix}! आपकी यात्रा मंगलमय हो। फिर मिलते हैं! 🚆"
             else:
-                reply = f"Bye{name_suffix}! Safe & happy journey 🚆 Jab bhi train search ya confirmed ticket chahiye ho, main yahin hoon!"
+                reply = f"Bye{name_suffix}! Take care & safe journey 🚆 Jab bhi zaroorat ho, main yahin hoon!"
 
         elif intent == "URGENT_WAITLIST_HELP":
             if lang == "en":
@@ -456,9 +763,9 @@ class RailConversationModel:
                     "3. Journey se 1 din pehle **Agent Tatkal** try karein (**10:30 AM** AC, **11:30 AM** Sleeper/2S)."
                 )
             quick_suggestions = (
-                ["Tatkal me dekho", "Agla din check karo", "Nearby station dekho"]
+                ["Agla din check karo", "Split / 2-PNR dekho", "Nearby station dekho"]
                 if has_previous_results
-                else ["Delhi se Jodhpur kal 3A split 2 pnr", "Tatkal kitne baje khulta hai?"]
+                else ["Delhi se Jodhpur kal 3A split 2 pnr", "Agent ke liye tatkal kab khulta hai?"]
             )
 
         elif intent == "BOOK_COMMAND":
@@ -467,29 +774,29 @@ class RailConversationModel:
                 "trainNumber": None,
                 "trainNameHint": None,
                 "ordinal": 1,
-                "selector": "best",
+                "selector": "highlighted_or_best",
                 "travelClass": None,
             }
             if not has_previous_results:
                 booking_action = None
                 reply = (
-                    f"{name + ', pehle' if name else 'Pehle'} apna route aur date search kar lijiye (jaise: 'Delhi se Jodhpur kal 3A'), fir jaise hi aap bolenge 'ye wala book krdo', main turant booking modal open kar dunga!"
+                    f"{name + ', pehle' if name else 'Pehle'} apna route aur date search kar lijiye (jaise: `Delhi se Jodhpur kal 3A`), fir jaise hi aap bolenge `ye wala book krdo`, main turant booking modal open kar dunga!"
                     if lang != "en"
-                    else f"{name + ', please' if name else 'Please'} search your route and date first (e.g. 'Delhi to Jodhpur tomorrow 3A') — then just say 'book the first one' and I'll open booking immediately!"
+                    else f"{name + ', please' if name else 'Please'} search your route and date first (e.g. `Delhi to Jodhpur tomorrow 3A`) — then just say `book the first one` and I'll open booking immediately!"
                 )
                 suggested_choices = build_default_choices(lang)
             else:
                 reply = (
-                    f"Bilkul{name_suffix}! Main aapke liye selected train ka booking modal open kar raha hoon — details verify karke bas Confirm dabaiye aur aage badhiye."
+                    f"Bilkul{name_suffix}! Main aapke liye selected train ka booking modal open kar raha hoon — details verify karke bas **Continue to Booking** dabaiye."
                     if lang != "en"
-                    else f"Sure{name_suffix}! Opening the booking confirmation modal for your selected train — just review and click Continue to Booking."
+                    else f"Sure{name_suffix}! Opening the booking confirmation modal for your selected train — just review and click **Continue to Booking**."
                 )
 
         elif intent == "RESULT_QA":
             result_qa_type = extract_result_qa_type(raw)
             if not has_previous_results:
                 reply = (
-                    f"{name + ', pehle' if name else 'Pehle'} koi route search kar lein (jaise 'Delhi se Jodhpur kal'), fir main aapko sabse fast, sabse sasta aur highest confirm chance wali train compare karke bata dunga!"
+                    f"{name + ', pehle' if name else 'Pehle'} koi route search kar lein (jaise `Delhi se Jodhpur kal`), fir main aapko sabse fast, sabse sasta aur highest confirm chance wali train compare karke bata dunga!"
                     if lang != "en"
                     else f"{name + ', please' if name else 'Please'} search a route first, and I'll instantly compare the fastest, cheapest, and highest-confirmation trains for you!"
                 )
@@ -515,7 +822,7 @@ class RailConversationModel:
                 "• **Agent Non-AC Classes (SL/2S):** **11:30 AM IST** (first 30 min 11:00–11:30 AM restricted for agents)\n"
                 "• **Premium Tatkal:** Not permitted on Agent IDs. Max **4 passengers** per Tatkal PNR; no refund on confirmed Tatkal cancellations."
             )
-            quick_suggestions = ["Tatkal me dekho", "WL quota rules batao", "12952 chart"]
+            quick_suggestions = ["WL quota rules batao", "12952 chart", "Cancellation charges batao"]
 
         elif intent == "FAQ_WL_QUOTA":
             reply = (
@@ -534,7 +841,7 @@ class RailConversationModel:
                 "4. **PQWL** (Lower — shared pooled quota)\n"
                 "5. **TQWL** (Lowest — clears only after GNWL)."
             )
-            quick_suggestions = ["Split / 2-PNR kya hota hai?", "Cancellation charges batao"]
+            quick_suggestions = ["Split journey kya hota hai?", "Cancellation charges batao"]
 
         elif intent == "FAQ_CANCELLATION":
             reply = (
@@ -552,7 +859,7 @@ class RailConversationModel:
                 "• **48–12 hrs:** 25% fare | **12–4 hrs (before chart):** 50% fare.\n"
                 "• **RAC/WL e-Ticket:** ₹60 clerkage up to 30 mins before departure; unconfirmed WL e-tickets auto-refund after charting."
             )
-            quick_suggestions = ["12952 chart", "Agent Tatkal timing kya hai?"]
+            quick_suggestions = ["12952 chart", "Agent ke liye tatkal kab khulta hai?"]
 
         elif intent == "FAQ_CHARTING":
             reply = (
@@ -560,12 +867,12 @@ class RailConversationModel:
                 "• **1st Chart:** Train departure se lagbhag **4 ghante pehle** banta hai (subah ki trains ka ek raat pehle ~8–9 PM par ban jata hai).\n"
                 "• **2nd (Final) Chart:** Departure se **30 minute pehle** banta hai.\n"
                 "• **Current Booking (`CURR_AVBL`):** 1st chart ke baad bachi hui seats par open hoti hai.\n"
-                "💡 Hamare Charting API se kisi bhi train ka **exact station-wise chart time** check karne ke liye train no + `chart` likhein (e.g. **`12952 chart`** ya **`12461 chart`**)!"
+                "💡 Hamare Charting API se kisi bhi train ka **exact station-wise chart time** check karne ke liye train no + `chart` likhein (e.g. `12952 chart` ya `12461 chart`)!"
                 if lang != "en"
                 else "IRCTC **Charting Rules**:\n"
                 "• **1st Chart:** ~4 hours before departure (evening prior for early-morning trains).\n"
                 "• **2nd Chart:** 30 minutes before departure.\n"
-                "💡 Type any 5-digit train number + `chart` (e.g. **`12952 chart`**) to fetch its exact live station-wise charting schedule from our Charting API!"
+                "💡 Type any 5-digit train number + `chart` (e.g. `12952 chart`) to fetch its exact live station-wise charting schedule!"
             )
             quick_suggestions = ["12952 chart", "12461 chart", "Delhi se Jodhpur kal 3A"]
 
@@ -585,7 +892,7 @@ class RailConversationModel:
                 "• **Passengers:** Max 6 per normal PNR (4 in Tatkal). Customer mobile OTP mandatory.\n"
                 "• **Senior Citizen Lower Berth:** Men 60+, Women 45+. **Boarding Change:** Up to 24 hrs prior."
             )
-            quick_suggestions = ["Delhi se Mumbai kal 3A", "Agent Tatkal timing kya hai?"]
+            quick_suggestions = ["Delhi se Mumbai kal 3A", "Agent ke liye tatkal kab khulta hai?"]
 
         elif intent == "FAQ_SPLIT_2PNR":
             reply = (
@@ -600,31 +907,50 @@ class RailConversationModel:
             quick_suggestions = ["Delhi se Jodhpur kal 3A split 2 pnr", "Delhi se Mumbai kal 3A split"]
 
         else:
-            # OFF_TOPIC_UNKNOWN: Friendly human fallback + interactive selectable examples!
+            # OFF_TOPIC_UNKNOWN: Try Level 2 local CPU LLM (Qwen2.5-1.5B) if configured & free;
+            # otherwise show friendly Level 1 response + interactive selectable choices!
             intent = "OFF_TOPIC_UNKNOWN"
-            if lang == "hi":
-                reply = (
-                    f"माफ़ कीजिए{name_suffix}, मैं आपका यह सवाल पूरी तरह समझ नहीं पाया 😊 "
-                    "मैं आपका **Indian Railways AI Assistant** हूँ — कृपया नीचे दिए गए विकल्पों में से चुनें कि आप क्या पूछना चाहते हैं:"
+            llm_reply = (
+                local_llm_client.generate_casual_reply(
+                    prompt=raw,
+                    user_name=name,
+                    language=lang,
+                    recent_turns=turns,
                 )
-            elif lang == "en":
-                reply = (
-                    f"Hmm{name_suffix}, I didn't quite catch that 😊 "
-                    "I specialize in Indian Railways trains, confirmed seats, 2-PNR splits, PNR & charting. "
-                    "Pick one of these options to tell me what you'd like to do:"
-                )
+                if local_llm_client is not None and getattr(local_llm_client, "enabled", False)
+                else None
+            )
+            if llm_reply:
+                reply = llm_reply
+                response_source = "local_llm"
+                quick_suggestions = [
+                    "Delhi se Jodhpur kal SL 3A",
+                    "Weekend trip suggest karo",
+                    "Ek railway joke sunao",
+                ]
             else:
-                reply = (
-                    f"Sorry{name_suffix}, ye prompt mujhe clearly samajh nahi aaya 😊 "
-                    "Main aapka **Indian Railways AI Assistant** hoon — neeche diye gaye options me se choose karein ki aap kya puchna chahte hain:"
-                )
-            suggested_choices = build_default_choices(lang)
-            quick_suggestions = [
-                "Delhi se Jodhpur kal SL 3A",
-                "Delhi se Mumbai kal 3A split",
-                "12952 chart",
-                "Tatkal kitne baje khulta hai?",
-            ]
+                if lang == "hi":
+                    reply = (
+                        f"माफ़ कीजिए{name_suffix}, मैं आपका यह सवाल पूरी तरह समझ नहीं पाया 😊 "
+                        "मैं आपका **Indian Railways AI Assistant** हूँ — नीचे दिए गए विकल्पों में से चुनें कि आप क्या पूछना चाहते हैं:"
+                    )
+                elif lang == "en":
+                    reply = (
+                        f"Hmm{name_suffix}, I didn't quite catch that 😊 "
+                        "I'm your **Indian Railways AI Assistant** — pick one of these options or tell me what's on your mind:"
+                    )
+                else:
+                    reply = (
+                        f"Sorry{name_suffix}, ye prompt mujhe clearly samajh nahi aaya 😊 "
+                        "Main aapka **Indian Railways AI Assistant** hoon — neeche diye gaye options me se choose karein ki aap kya puchna chahte hain:"
+                    )
+                suggested_choices = build_default_choices(lang)
+                quick_suggestions = [
+                    "Delhi se Jodhpur kal SL 3A",
+                    "Weekend trip suggest karo",
+                    "12952 chart",
+                    "Agent ke liye tatkal kab khulta hai?",
+                ]
 
         return {
             "handled": True,
@@ -636,4 +962,5 @@ class RailConversationModel:
             "suggestedChoices": suggested_choices,
             "bookingAction": booking_action,
             "resultQaType": result_qa_type,
+            "responseSource": response_source,
         }

@@ -265,6 +265,14 @@ class SearchModelInfoResponse(BaseModel):
     metrics: dict[str, Any] = Field(default_factory=dict)
 
 
+class ChatTurnItem(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    role: str = "user"
+    text: str = ""
+    intent: str | None = None
+
+
 class ChatConverseRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -272,6 +280,7 @@ class ChatConverseRequest(BaseModel):
     userName: str | None = None
     hasPreviousResults: bool = False
     previousRouteLabel: str | None = None
+    recentTurns: list[ChatTurnItem] = Field(default_factory=list)
 
 
 class ChatSuggestedChoice(BaseModel):
@@ -291,6 +300,7 @@ class ChatConverseResponse(BaseModel):
     suggestedChoices: list[ChatSuggestedChoice] = Field(default_factory=list)
     bookingAction: dict[str, Any] | None = None
     resultQaType: str | None = None
+    responseSource: str = "conversation_model"
 
 
 class ChatModelInfoResponse(BaseModel):
