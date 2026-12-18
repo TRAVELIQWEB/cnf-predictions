@@ -271,6 +271,8 @@ class ChatTurnItem(BaseModel):
     role: str = "user"
     text: str = ""
     intent: str | None = None
+    recommendedTrainNumber: str | None = None
+    recommendedClass: str | None = None
 
 
 class ChatConverseRequest(BaseModel):
@@ -281,6 +283,7 @@ class ChatConverseRequest(BaseModel):
     hasPreviousResults: bool = False
     previousRouteLabel: str | None = None
     recentTurns: list[ChatTurnItem] = Field(default_factory=list)
+    searchContext: dict[str, Any] | None = None
 
 
 class ChatSuggestedChoice(BaseModel):
@@ -301,6 +304,8 @@ class ChatConverseResponse(BaseModel):
     bookingAction: dict[str, Any] | None = None
     resultQaType: str | None = None
     responseSource: str = "conversation_model"
+    recommendedTrainNumber: str | None = None
+    recommendedClass: str | None = None
 
 
 class ChatModelInfoResponse(BaseModel):

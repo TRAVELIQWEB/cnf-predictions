@@ -6,6 +6,15 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from app.portable_nlp import PortableLinearClassifier, PortableWordCharVectorizer
+from app.rail_advisor import (
+    advise_class_comfort,
+    advise_compare_trains,
+    advise_family_senior_best,
+    advise_rac_wl_vs_split,
+    advise_recommend_best,
+    advise_station_guide,
+    advise_wl_types_quota,
+)
 
 try:
     from zoneinfo import ZoneInfo
@@ -43,11 +52,15 @@ _GREETING_EXACT_RE = re.compile(
     re.IGNORECASE,
 )
 _ROUTE_PATTERN_RE = re.compile(
-    r"(?:\b[a-z\u0900-\u097F]{2,}\s+(?:to|se|from|->|→|ते|से)\s+[a-z\u0900-\u097F]{2,}\b|\b\d{10}\b|\b\d{5}\s*(?:chart|चार्ट)\b)",
+    r"(?:\b(?!(?:me|mein|inme|unme|dono|sab|sabhi|kis|kahan|pehle|aaj|kal|parso|subah|raat|how|want|need|try|able|used|going|ready|best|good|safe|better)\b)[a-z\u0900-\u097F]{2,}\s+(?:to|se|from|->|→|ते|से)\s+(?!(?:kaunsi|konsi|kaunsa|konsa|kya|kaise|kitna|zyada|jyada|kam|pehle|baad|behtar|better|best|confirm|book|check|karna|karu|karun|lena|lu|milega|hota|hai|ho|me|mein)\b)[a-z\u0900-\u097F]{2,}\b|\b\d{10}\b|\b\d{5}\s*(?:chart|चार्ट)\b)",
+    re.IGNORECASE,
+)
+_ADVISORY_QUESTION_RE = re.compile(
+    r"(\b(kaunsi|konsi|kaunsa|konsa|which\s+one|which\s+train|better|behtar|compare|vs\.?|versus|farak|farq|difference|confused|suggest\s+karo|suggest\s+kro|tum\s+batao|tum\s+btao|meri\s+jagah|senior\s*citizen|mummy|papa|parents|family|berth|gnwl|pqwl|rlwl|tqwl|lu\s+ya|le\s+lu|karun|karu|should\s+i|sahi\s+rahega|safe\s+rahega|safe\s+hai)\b|\?)",
     re.IGNORECASE,
 )
 _SPLIT_FAQ_QUESTION_RE = re.compile(
-    r"\b(kya\s*hota|kya\s*hai|what\s*is|how\s*does|explain|kaise\s*kaam|safe\s*hai|meaning|rule|rules|क्या\s*होता|कैसे\s*काम)\b",
+    r"\b(kya\s*hota|kya\s*hai|what\s*is|how\s*does|explain|kaise\s*kaam|safe\s*hai|safe\s*rahega|meaning|rule|rules|ya\s+split|split\s+lu|split\s+better|split\s+karun|split\s+sahi|rac\s+.*split|wl\s+.*split|क्या\s*होता|कैसे\s*काम)\b",
     re.IGNORECASE,
 )
 _SPLIT_ACTION_RE = re.compile(
@@ -328,6 +341,7 @@ class RailConversationModel:
         has_previous_results: bool = False,
         previous_route_label: str | None = None,
         recent_turns: list[dict[str, Any]] | None = None,
+        search_context: dict[str, Any] | None = None,
         local_llm_client: Any = None,
     ) -> dict[str, Any]:
         raw = (prompt or "").strip()
@@ -345,12 +359,24 @@ class RailConversationModel:
         )
         last_asst_intent = str((last_asst_turn or {}).get("intent") or "")
         last_asst_text = str((last_asst_turn or {}).get("text") or "").lower()
+        last_rec_train = str((last_asst_turn or {}).get("recommendedTrainNumber") or "").strip() or None
+        last_rec_class = str((last_asst_turn or {}).get("recommendedClass") or "").strip().upper() or None
+        if not last_rec_train and last_asst_text:
+            m_offer = re.search(r"kaho\s+to\s+\*\*(\d{5})(?:\s*\(([a-z0-9]{2})\))?\*\*|booking\s+form\s+for\s+\*\*(\d{5})(?:\s*\(([a-z0-9]{2})\))?\*\*", last_asst_text, re.IGNORECASE)
+            if m_offer:
+                last_rec_train = m_offer.group(1) or m_offer.group(3)
+                last_rec_class = (m_offer.group(2) or m_offer.group(4) or "").upper() or None
 
         # 1. Fast exact greeting check
         if _GREETING_EXACT_RE.match(raw):
             intent, conf = "GREETING", 0.99
-        # 2. Fast booking command check when user already has search results
-        elif has_previous_results and _BOOK_VERB_RE.search(raw) and not _ROUTE_PATTERN_RE.search(raw):
+        # 2. Fast booking command check when user already has search results (skip if it's an advisory question!)
+        elif (
+            has_previous_results
+            and _BOOK_VERB_RE.search(raw)
+            and not _ROUTE_PATTERN_RE.search(raw)
+            and not _ADVISORY_QUESTION_RE.search(raw)
+        ):
             intent, conf = "BOOK_COMMAND", 0.97
         # 3. Clear route / 10-digit PNR / 5-digit chart / split-search action -> hand directly to search pipeline
         elif _ROUTE_PATTERN_RE.search(raw) or (
@@ -367,6 +393,8 @@ class RailConversationModel:
                 "bookingAction": None,
                 "resultQaType": None,
                 "responseSource": "router",
+                "recommendedTrainNumber": None,
+                "recommendedClass": None,
             }
         else:
             intent, conf = self.predict_intent(raw)
@@ -383,6 +411,8 @@ class RailConversationModel:
                 "bookingAction": None,
                 "resultQaType": None,
                 "responseSource": "router",
+                "recommendedTrainNumber": None,
+                "recommendedClass": None,
             }
 
         if conf < 0.40 and intent not in {"GREETING", "BOOK_COMMAND"}:
@@ -392,6 +422,8 @@ class RailConversationModel:
         result_qa_type: str | None = None
         suggested_choices: list[dict[str, str]] = []
         quick_suggestions: list[str] = []
+        recommended_train_no: str | None = None
+        recommended_class: str | None = None
         response_source = "conversation_model"
         reply = ""
 
@@ -669,7 +701,19 @@ class RailConversationModel:
             quick_suggestions = ["Delhi se Jodhpur kal 3A", "Weekend trip suggest karo"]
 
         elif intent == "AGREE_CONTINUE":
-            if last_asst_intent == "JOKE_SHAYARI":
+            if has_previous_results and last_rec_train:
+                booking_action = {
+                    "action": "OPEN_BOOKING_MODAL",
+                    "trainNumber": last_rec_train,
+                    "travelClass": last_rec_class,
+                    "selector": "recommended",
+                }
+                reply = (
+                    f"Done{name_suffix}! **{last_rec_train}{f' ({last_rec_class})' if last_rec_class else ''}** ka booking form open kar raha hoon — bas details verify karke **`confirm`** likh dein!"
+                    if lang != "en"
+                    else f"Done{name_suffix}! Opening the booking form for **{last_rec_train}{f' ({last_rec_class})' if last_rec_class else ''}** — verify details and type **`confirm`**!"
+                )
+            elif last_asst_intent == "JOKE_SHAYARI":
                 reply = _pick_non_repeating_variant(
                     seed + "more",
                     [
@@ -898,6 +942,62 @@ class RailConversationModel:
             )
             quick_suggestions = ["Delhi se Mumbai kal 3A", "Agent ke liye tatkal kab khulta hai?"]
 
+        elif intent == "ADVISORY_COMPARE_TRAINS":
+            adv = advise_compare_trains(raw, search_context, lang, name_suffix)
+            reply = adv["reply"]
+            quick_suggestions = adv["quickSuggestions"]
+            recommended_train_no = adv["recommendedTrainNumber"]
+            recommended_class = adv["recommendedClass"]
+            response_source = "rail_advisor"
+
+        elif intent == "ADVISORY_RAC_WL_VS_SPLIT":
+            adv = advise_rac_wl_vs_split(raw, search_context, lang, name_suffix)
+            reply = adv["reply"]
+            quick_suggestions = adv["quickSuggestions"]
+            recommended_train_no = adv["recommendedTrainNumber"]
+            recommended_class = adv["recommendedClass"]
+            response_source = "rail_advisor"
+
+        elif intent == "ADVISORY_CLASS_COMFORT":
+            adv = advise_class_comfort(raw, search_context, lang, name_suffix)
+            reply = adv["reply"]
+            quick_suggestions = adv["quickSuggestions"]
+            recommended_train_no = adv["recommendedTrainNumber"]
+            recommended_class = adv["recommendedClass"]
+            response_source = "rail_advisor"
+
+        elif intent == "ADVISORY_FAMILY_SENIOR_BEST":
+            adv = advise_family_senior_best(raw, search_context, lang, name_suffix)
+            reply = adv["reply"]
+            quick_suggestions = adv["quickSuggestions"]
+            recommended_train_no = adv["recommendedTrainNumber"]
+            recommended_class = adv["recommendedClass"]
+            response_source = "rail_advisor"
+
+        elif intent == "ADVISORY_WL_TYPES_QUOTA":
+            adv = advise_wl_types_quota(raw, search_context, lang, name_suffix)
+            reply = adv["reply"]
+            quick_suggestions = adv["quickSuggestions"]
+            recommended_train_no = adv["recommendedTrainNumber"]
+            recommended_class = adv["recommendedClass"]
+            response_source = "rail_advisor"
+
+        elif intent == "ADVISORY_STATION_GUIDE":
+            adv = advise_station_guide(raw, search_context, lang, name_suffix)
+            reply = adv["reply"]
+            quick_suggestions = adv["quickSuggestions"]
+            recommended_train_no = adv["recommendedTrainNumber"]
+            recommended_class = adv["recommendedClass"]
+            response_source = "rail_advisor"
+
+        elif intent == "ADVISORY_RECOMMEND_BEST":
+            adv = advise_recommend_best(raw, search_context, lang, name_suffix)
+            reply = adv["reply"]
+            quick_suggestions = adv["quickSuggestions"]
+            recommended_train_no = adv["recommendedTrainNumber"]
+            recommended_class = adv["recommendedClass"]
+            response_source = "rail_advisor"
+
         elif intent == "FAQ_SPLIT_2PNR":
             reply = (
                 "**2-PNR Split Journey (Train Jugaad)** kaise kaam karti hai:\n"
@@ -967,4 +1067,6 @@ class RailConversationModel:
             "bookingAction": booking_action,
             "resultQaType": result_qa_type,
             "responseSource": response_source,
+            "recommendedTrainNumber": recommended_train_no,
+            "recommendedClass": recommended_class,
         }

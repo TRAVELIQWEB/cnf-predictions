@@ -509,6 +509,7 @@ def create_app(
             has_previous_results=payload.hasPreviousResults,
             previous_route_label=payload.previousRouteLabel,
             recent_turns=[t.model_dump() for t in payload.recentTurns],
+            search_context=payload.searchContext,
             local_llm_client=llm_client,
         )
         return ChatConverseResponse(**res)
