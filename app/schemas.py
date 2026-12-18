@@ -273,6 +273,7 @@ class ChatTurnItem(BaseModel):
     intent: str | None = None
     recommendedTrainNumber: str | None = None
     recommendedClass: str | None = None
+    stateUpdates: dict[str, Any] | None = None
 
 
 class ChatConverseRequest(BaseModel):
@@ -285,6 +286,7 @@ class ChatConverseRequest(BaseModel):
     recentTurns: list[ChatTurnItem] = Field(default_factory=list)
     searchContext: dict[str, Any] | None = None
     activeBookingContext: dict[str, Any] | None = None
+    userContext: dict[str, Any] | None = None
 
 
 class ChatSuggestedChoice(BaseModel):
@@ -308,6 +310,7 @@ class ChatConverseResponse(BaseModel):
     responseSource: str = "conversation_model"
     recommendedTrainNumber: str | None = None
     recommendedClass: str | None = None
+    stateUpdates: dict[str, Any] | None = None
 
 
 class ChatModelInfoResponse(BaseModel):

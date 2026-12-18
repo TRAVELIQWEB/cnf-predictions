@@ -503,8 +503,14 @@ def format_live_booking_snapshot(active_ctx: dict[str, Any] | None, lang: str = 
 def extract_active_booking_form_action(
     prompt: str,
     active_ctx: dict[str, Any] | None,
+    session_state: dict[str, Any] | None = None,
 ) -> tuple[str | None, dict[str, Any] | None]:
-    """Context-aware intent & slot extractor when an inline Expert Booking Form is active."""
+    """Context-aware intent & slot extractor when an inline Expert Booking Form is active.
+
+    Uses Option-2 dialogue sessionState (`focusedPassengerIndex`, `pendingSlot`,
+    `pendingPassengerIndex`) so follow-ups like "age 25", "male", or "undo" ALWAYS
+    land on the exact passenger row the user is talking about!
+    """
     if not active_ctx:
         return None, None
 
@@ -514,6 +520,51 @@ def extract_active_booking_form_action(
         return None, None
 
     live_pax = _get_live_passengers(active_ctx)
+    state = session_state if isinstance(session_state, dict) else {}
+    focused_pax_idx: int | None = (
+        int(state["focusedPassengerIndex"])
+        if isinstance(state.get("focusedPassengerIndex"), (int, float))
+        and 0 <= int(state["focusedPassengerIndex"]) < max(1, len(live_pax))
+        else None
+    )
+    pending_slot = str(state.get("pendingSlot") or "NONE").upper()
+    pending_pax_idx: int | None = (
+        int(state["pendingPassengerIndex"])
+        if isinstance(state.get("pendingPassengerIndex"), (int, float))
+        and 0 <= int(state["pendingPassengerIndex"]) < max(1, len(live_pax))
+        else focused_pax_idx
+    )
+
+    # 0. 1-Step Form Undo ("undo", "undo karo", "pichla wala wapas lao", "galat ho gaya wapas karo")
+    if re.fullmatch(
+        r"(?:undo|undo\s*(?:karo|kro|krdo|kardo|please|pls)?|revert|wapas\s*(?:karo|kro|krdo|lao)|pichla\s*(?:wala\s*)?(?:wapas\s*)?(?:karo|kro|krdo|lao)|galat\s*ho\s*gaya\s*(?:undo|wapas)?(?:\s*karo|\s*kro)?)[\s!.]*",
+        lower,
+        re.IGNORECASE,
+    ):
+        return "BOOKING_FORM_EDIT", {"type": "UNDO_FORM"}
+
+    # 0.5. Direct Pending Slot Resolution (e.g. bot asked for gender -> user just replies "male" / "m";
+    #      or bot asked for age -> user just replies "25")
+    if pending_slot == "PASSENGER_GENDER" and re.fullmatch(
+        r"(?:male|female|transgender|m|f|t|ladka|ladki)[\s!.]*", lower
+    ):
+        g_norm = _normalize_gender(re.sub(r"[^a-z]", "", lower))
+        if g_norm:
+            return "BOOKING_FORM_EDIT", {
+                "type": "PATCH_PASSENGER",
+                "index": pending_pax_idx if pending_pax_idx is not None else 0,
+                "passenger": {"name": "", "age": None, "gender": g_norm, "berthPreference": ""},
+                "updates": {},
+            }
+    if pending_slot == "PASSENGER_AGE" and re.fullmatch(r"(\d{1,2})[\s!.]*", lower):
+        age_val = int(re.sub(r"\D", "", lower))
+        if 1 <= age_val <= 120:
+            return "BOOKING_FORM_EDIT", {
+                "type": "PATCH_PASSENGER",
+                "index": pending_pax_idx if pending_pax_idx is not None else 0,
+                "passenger": {"name": "", "age": age_val, "gender": "", "berthPreference": ""},
+                "updates": {},
+            }
 
     # Never hijack open identity/general questions while form is open
     if "?" in raw and not re.search(
@@ -726,9 +777,12 @@ def extract_active_booking_form_action(
             )
         )
         if is_partial_patch:
+            # Option-2 Focused Passenger Memory: if user didn't name/index a row (e.g. "age 26", "lower berth"),
+            # default to the passenger row they MOST RECENTLY edited (`focused_pax_idx`) instead of blindly row 0!
+            default_idx = focused_pax_idx if focused_pax_idx is not None else 0
             return "BOOKING_FORM_EDIT", {
                 "type": "PATCH_PASSENGER",
-                "index": target_idx if target_idx is not None else 0,
+                "index": target_idx if target_idx is not None else default_idx,
                 "passenger": parsed_passengers[0],
                 "updates": updates,
             }

@@ -640,11 +640,27 @@ class RailConversationModel:
         recent_turns: list[dict[str, Any]] | None = None,
         search_context: dict[str, Any] | None = None,
         active_booking_context: dict[str, Any] | None = None,
+        user_context: dict[str, Any] | None = None,
         local_llm_client: Any = None,
     ) -> dict[str, Any]:
         raw = (prompt or "").strip()
         turns = recent_turns or []
+        u_ctx = user_context if isinstance(user_context, dict) else {}
+        u_behavior = u_ctx.get("behavior") if isinstance(u_ctx.get("behavior"), dict) else {}
+        u_state = u_ctx.get("sessionState") if isinstance(u_ctx.get("sessionState"), dict) else {}
+        tone_style = str(u_behavior.get("toneStyle") or "friendly")
+        pref_lang = str(u_behavior.get("preferredLanguage") or "").lower()
+
         lang = _detect_language(raw, turns)
+        # Honor learned user preferredLanguage on short/ambiguous ASCII commands ("edit", "book", "1", "ok")
+        if (
+            lang == "en"
+            and pref_lang in {"hinglish", "hi", "mr"}
+            and len(raw.split()) <= 2
+            and not re.search(r"\b(english|please\s+tell|explain|what|which|how|compare)\b", raw, re.IGNORECASE)
+        ):
+            lang = "hinglish" if pref_lang == "hi" else pref_lang
+
         full_name = _clean_full_user_name(user_name)
         name = _clean_user_name(user_name)
         name_suffix = f" {name}" if name else ""
@@ -652,15 +668,19 @@ class RailConversationModel:
         turn_count = len(turns)
         seed = f"{raw.lower()}|{name}|{turn_count}"
 
-        # 0. Active Inline Booking Form Handoff (Backend decides cleanly: confirm vs live edit vs normal chat!)
+        # 0. Active Inline Booking Form Handoff (Option-2 state-aware: confirm vs live edit vs undo vs normal chat!)
         form_intent, form_action = extract_active_booking_form_action(
-            raw, active_booking_context
+            raw, active_booking_context, u_state
         )
         if form_intent and form_action:
             train_lbl = str((active_booking_context or {}).get("trainNumber") or "")
             if form_intent == "BOOKING_FORM_CONFIRM":
                 confirm_reply = (
-                    f"Perfect{name_suffix}! **{train_lbl or 'Ticket'}** ki details validate karke **Review Modal** open kar raha hoon — final **Confirm & Pay** dabate hi IRCTC naye tab me khul jayega! 🚀"
+                    (
+                        f"Done{name_suffix}! **{train_lbl or 'Ticket'}** Review Modal open ho raha hai 🚀"
+                        if tone_style == "concise"
+                        else f"Perfect{name_suffix}! **{train_lbl or 'Ticket'}** ki details validate karke **Review Modal** open kar raha hoon — final **Confirm & Pay** dabate hi IRCTC naye tab me khul jayega! 🚀"
+                    )
                     if lang != "en"
                     else f"Got it{name_suffix}! Validating **{train_lbl or 'your ticket'}** and opening the **Review Modal** — click **Confirm & Pay** to open IRCTC in a new tab! 🚀"
                 )
@@ -678,6 +698,12 @@ class RailConversationModel:
                     "responseSource": "booking_handoff",
                     "recommendedTrainNumber": None,
                     "recommendedClass": None,
+                    "stateUpdates": {
+                        "mode": "READY_TO_CONFIRM",
+                        "focusedTrainNumber": train_lbl or None,
+                        "pendingSlot": "NONE",
+                        "pendingPassengerIndex": None,
+                    },
                 }
             if form_intent == "BOOKING_FORM_VALIDATION_BLOCK":
                 issues = form_action.get("issues") or []
@@ -700,6 +726,15 @@ class RailConversationModel:
                     fix_sugg.append("Mobile 9876543210")
                 if not fix_sugg:
                     fix_sugg = ["Edit form", "Clear all passengers"]
+                next_pending_slot = (
+                    "MOBILE"
+                    if "mobile" in joined_iss
+                    else "PASSENGER_GENDER"
+                    if "gender" in joined_iss
+                    else "PASSENGER_AGE"
+                    if "age" in joined_iss
+                    else "NONE"
+                )
                 return {
                     "handled": True,
                     "intent": "BOOKING_FORM_VALIDATION_BLOCK",
@@ -714,6 +749,11 @@ class RailConversationModel:
                     "responseSource": "booking_handoff",
                     "recommendedTrainNumber": None,
                     "recommendedClass": None,
+                    "stateUpdates": {
+                        "mode": "EDITING_FORM",
+                        "focusedTrainNumber": train_lbl or None,
+                        "pendingSlot": next_pending_slot,
+                    },
                 }
             if form_intent == "BOOKING_FORM_EDIT_HELP":
                 snapshot = format_live_booking_snapshot(active_booking_context, lang)
@@ -755,7 +795,9 @@ class RailConversationModel:
             if form_intent == "BOOKING_FORM_EDIT":
                 changes: list[str] = []
                 act_type = form_action.get("type")
-                if act_type == "REMOVE_PASSENGER":
+                if act_type == "UNDO_FORM":
+                    changes.append("Pichla form change undo kar diya")
+                elif act_type == "REMOVE_PASSENGER":
                     changes.append(f"Passenger #{int(form_action.get('index', 0)) + 1} remove kar diya")
                 elif act_type == "REMOVE_PASSENGERS":
                     idx_list = [f"#{int(i) + 1}" for i in (form_action.get("indices") or [])]
@@ -820,18 +862,36 @@ class RailConversationModel:
                         )
 
                 missing_hint = ""
-                if act_type == "UPSERT_PASSENGERS":
+                next_focused_pax_idx: int | None = None
+                next_pending_slot = "NONE"
+                next_pending_pax_idx: int | None = None
+                if act_type == "PATCH_PASSENGER":
+                    next_focused_pax_idx = int(form_action.get("index", 0))
+                elif act_type == "UPSERT_PASSENGERS":
                     pax_list = form_action.get("passengers") or []
+                    live_len = len((active_booking_context or {}).get("passengers") or [])
+                    next_focused_pax_idx = max(0, min(5, live_len if live_len < 6 else 0)) if pax_list else None
+                    if len(pax_list) == 1 and live_len <= 1:
+                        next_focused_pax_idx = 0
                     if any(not p.get("gender") for p in pax_list):
+                        next_pending_slot = "PASSENGER_GENDER"
+                        next_pending_pax_idx = next_focused_pax_idx if next_focused_pax_idx is not None else 0
                         missing_hint = (
-                            " (Gender select karna ho to `male` / `female` likh dein ya dropdown se chun lein.)"
+                            " (Gender select karna ho to sirf `male` / `female` likh dein!)"
                             if lang != "en"
-                            else " (Tip: specify `male`/`female` or pick Gender in the form.)"
+                            else " (Reply `male` / `female` to set gender!)"
                         )
+                elif act_type == "REPLACE_PASSENGERS":
+                    new_p = form_action.get("passengers") or []
+                    next_focused_pax_idx = len(new_p) - 1 if new_p else None
 
                 change_txt = ", ".join(changes) or "Booking details"
                 edit_reply = (
-                    f"Done{name_suffix}! {change_txt} booking form me cleanly update kar diya hai ✅{missing_hint} Sab sahi ho to **`confirm`** likh dein!"
+                    (
+                        f"Done{name_suffix}: {change_txt} ✅{missing_hint} Ready ho to **`confirm`** likhein."
+                        if tone_style == "concise"
+                        else f"Done{name_suffix}! {change_txt} booking form me cleanly update kar diya hai ✅{missing_hint} Sab sahi ho to **`confirm`** likh dein!"
+                    )
                     if lang != "en"
                     else f"Updated{name_suffix}! Applied {change_txt} to your booking form ✅{missing_hint} Type **`confirm`** when ready!"
                 )
@@ -841,7 +901,11 @@ class RailConversationModel:
                     "confidence": 0.99,
                     "language": lang,
                     "reply": edit_reply,
-                    "quickSuggestions": ["Confirm", "Gender Male krdo", "Berth Lower krdo"],
+                    "quickSuggestions": (
+                        ["Male", "Female", "Confirm"]
+                        if next_pending_slot == "PASSENGER_GENDER"
+                        else ["Confirm", "Undo", "Berth Lower krdo"]
+                    ),
                     "suggestedChoices": [],
                     "bookingAction": None,
                     "bookingFormAction": form_action,
@@ -849,6 +913,13 @@ class RailConversationModel:
                     "responseSource": "booking_handoff",
                     "recommendedTrainNumber": None,
                     "recommendedClass": None,
+                    "stateUpdates": {
+                        "mode": "EDITING_FORM",
+                        "focusedTrainNumber": train_lbl or None,
+                        "focusedPassengerIndex": next_focused_pax_idx,
+                        "pendingSlot": next_pending_slot,
+                        "pendingPassengerIndex": next_pending_pax_idx,
+                    },
                 }
 
         last_asst_turn = next(
@@ -856,9 +927,25 @@ class RailConversationModel:
             None,
         )
         last_asst_intent = str((last_asst_turn or {}).get("intent") or "")
+        # Option-2 fallback: recover active train/class selection mode from persisted MongoDB sessionState
+        if not last_asst_intent:
+            st_mode = str(u_state.get("mode") or "")
+            if st_mode == "SELECTING_TRAIN":
+                last_asst_intent = "BOOK_CLARIFY_TRAIN"
+            elif st_mode == "SELECTING_CLASS":
+                last_asst_intent = "BOOK_CLARIFY_CLASS_QUOTA"
+
         last_asst_text = str((last_asst_turn or {}).get("text") or "").lower()
-        last_rec_train = str((last_asst_turn or {}).get("recommendedTrainNumber") or "").strip() or None
-        last_rec_class = str((last_asst_turn or {}).get("recommendedClass") or "").strip().upper() or None
+        last_rec_train = (
+            str((last_asst_turn or {}).get("recommendedTrainNumber") or "").strip()
+            or str(u_state.get("focusedTrainNumber") or "").strip()
+            or None
+        )
+        last_rec_class = (
+            str((last_asst_turn or {}).get("recommendedClass") or "").strip().upper()
+            or str(u_state.get("focusedClass") or "").strip().upper()
+            or None
+        )
         if not last_rec_train and last_asst_text:
             m_offer = re.search(r"kaho\s+to\s+\*\*(\d{5})(?:\s*\(([a-z0-9]{2})\))?\*\*|booking\s+form\s+for\s+\*\*(\d{5})(?:\s*\(([a-z0-9]{2})\))?\*\*", last_asst_text, re.IGNORECASE)
             if m_offer:
@@ -877,6 +964,20 @@ class RailConversationModel:
                 is_followup=True,
             )
             if slot_res:
+                st_mode_next = (
+                    "SELECTING_TRAIN"
+                    if slot_res["intent"] == "BOOK_CLARIFY_TRAIN"
+                    else "SELECTING_CLASS"
+                    if slot_res["intent"] == "BOOK_CLARIFY_CLASS_QUOTA"
+                    else "EDITING_FORM"
+                )
+                st_pending_next = (
+                    "TRAIN_CHOICE"
+                    if slot_res["intent"] == "BOOK_CLARIFY_TRAIN"
+                    else "CLASS_CHOICE"
+                    if slot_res["intent"] == "BOOK_CLARIFY_CLASS_QUOTA"
+                    else "NONE"
+                )
                 return {
                     "handled": True,
                     "intent": slot_res["intent"],
@@ -891,6 +992,12 @@ class RailConversationModel:
                     "responseSource": "booking_slot_filler",
                     "recommendedTrainNumber": slot_res["recommendedTrainNumber"],
                     "recommendedClass": slot_res["recommendedClass"],
+                    "stateUpdates": {
+                        "mode": st_mode_next,
+                        "focusedTrainNumber": slot_res["recommendedTrainNumber"],
+                        "focusedClass": slot_res["recommendedClass"],
+                        "pendingSlot": st_pending_next,
+                    },
                 }
 
         # 1. Fast exact greeting check
@@ -987,11 +1094,22 @@ class RailConversationModel:
                     turns,
                 )
             suggested_choices = build_default_choices(lang)
-            quick_suggestions = [
-                "Main theek hoon, tum kaise ho?",
-                "Delhi se Jodhpur kal SL 3A",
-                "Weekend trip suggest karo",
-            ]
+            freq_routes = u_behavior.get("frequentRoutes") if isinstance(u_behavior.get("frequentRoutes"), list) else []
+            pref_cls_list = u_behavior.get("preferredClasses") if isinstance(u_behavior.get("preferredClasses"), list) else []
+            top_cls = str(pref_cls_list[0]) if pref_cls_list else "3A"
+            if freq_routes and isinstance(freq_routes[0], dict) and freq_routes[0].get("from") and freq_routes[0].get("to"):
+                fr0 = freq_routes[0]
+                quick_suggestions = [
+                    f"{fr0['from']} se {fr0['to']} kal {top_cls}",
+                    "Main theek hoon, tum kaise ho?",
+                    "Weekend trip suggest karo",
+                ]
+            else:
+                quick_suggestions = [
+                    "Main theek hoon, tum kaise ho?",
+                    "Delhi se Jodhpur kal SL 3A",
+                    "Weekend trip suggest karo",
+                ]
 
         elif intent == "HOW_ARE_YOU":
             if lang == "en":
@@ -1636,6 +1754,31 @@ class RailConversationModel:
                     "Agent ke liye tatkal kab khulta hai?",
                 ]
 
+        computed_state_updates: dict[str, Any] = {}
+        if intent == "BOOK_CLARIFY_TRAIN":
+            computed_state_updates = {
+                "mode": "SELECTING_TRAIN",
+                "pendingSlot": "TRAIN_CHOICE",
+            }
+        elif intent == "BOOK_CLARIFY_CLASS_QUOTA":
+            computed_state_updates = {
+                "mode": "SELECTING_CLASS",
+                "focusedTrainNumber": recommended_train_no,
+                "pendingSlot": "CLASS_CHOICE",
+            }
+        elif booking_action and booking_action.get("action") == "OPEN_BOOKING_MODAL":
+            computed_state_updates = {
+                "mode": "EDITING_FORM",
+                "focusedTrainNumber": booking_action.get("trainNumber") or recommended_train_no,
+                "focusedClass": booking_action.get("travelClass") or recommended_class,
+                "pendingSlot": "NONE",
+            }
+        elif recommended_train_no:
+            computed_state_updates = {
+                "focusedTrainNumber": recommended_train_no,
+                "focusedClass": recommended_class,
+            }
+
         return {
             "handled": True,
             "intent": intent,
@@ -1650,4 +1793,5 @@ class RailConversationModel:
             "responseSource": response_source,
             "recommendedTrainNumber": recommended_train_no,
             "recommendedClass": recommended_class,
+            "stateUpdates": computed_state_updates or None,
         }
