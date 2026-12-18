@@ -214,6 +214,7 @@ _MAJOR_CITY_CLUSTERS: tuple[tuple[str, ...], ...] = (
     ("CNB", "CPA"),
     ("PRYJ", "ALD", "PRG", "NYN", "PCOI"),
     ("VGLJ", "JHS"),
+    ("MAO", "KRMI", "THVM", "VSG"),
 )
 
 # Remap legacy/renamed codes to current IRCTC station codes when present in master
@@ -480,15 +481,22 @@ class StationGeoIndex:
         if not query or not query.strip():
             return None, 0.0
 
+        # 0. Canonical major city names MUST take precedence over obscure 2-5 letter station code collisions
+        # (e.g. "Goa" -> MAO Madgaon, NOT GOA Gohad Road Halt in Madhya Pradesh!)
+        norm = normalize_text(query)
+        if not norm:
+            return None, 0.0
+
+        if norm in _PRIMARY_CITY_STATION:
+            pref_code = _PRIMARY_CITY_STATION[norm]
+            if pref_code in self.by_code:
+                return self.by_code[pref_code], 1.0
+
         raw_upper = query.strip().upper()
         if re.fullmatch(r"[A-Z0-9]{2,5}", raw_upper):
             canon = self.canonical_code(raw_upper)
             if canon and canon in self.by_code:
                 return self.by_code[canon], 1.0
-
-        norm = normalize_text(query)
-        if not norm:
-            return None, 0.0
 
         # 1. Exact lookup on normalized text or stripped suffix
         for candidate_key in (norm, strip_station_suffix(norm)):
