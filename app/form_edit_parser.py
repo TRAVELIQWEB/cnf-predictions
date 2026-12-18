@@ -585,6 +585,26 @@ def extract_active_booking_form_action(
     ):
         return "BOOKING_FORM_EDIT", {"type": "UNDO_FORM"}
 
+    # 0.2. Bare passenger number selection while editing form ("1", "2", "passenger 1", "row 2", "pehla")
+    sel_m = re.fullmatch(
+        r"(?:(?:passenger|pax|psgn|row|option|no\.?)\s*#?\s*)?(1st|2nd|3rd|4th|5th|6th|first|second|third|fourth|fifth|sixth|pehla|pehli|dusra|dusri|teesra|teesri|chautha|chauthi|[1-6])[\s!.]*",
+        lower,
+    )
+    if sel_m:
+        sel_idx = _ORDINAL_WORD_TO_IDX.get(sel_m.group(1))
+        if sel_idx is not None and sel_idx < max(1, len(live_pax)):
+            return "BOOKING_FORM_SELECT_PASSENGER", {
+                "type": "SELECT_PASSENGER",
+                "index": sel_idx,
+            }
+
+    # 0.3. Bare "remove" / "hata do" / "delete" when a passenger row is currently focused!
+    if focused_pax_idx is not None and re.fullmatch(
+        r"(?:remove|delete|hata|hatao|hata\s*do|drop|nikal\s*do|isko\s*(?:remove|delete|hata|hatao|hata\s*do)|ise\s*(?:remove|delete|hata|hatao|hata\s*do))[\s!.]*",
+        lower,
+    ):
+        return "BOOKING_FORM_EDIT", {"type": "REMOVE_PASSENGER", "index": focused_pax_idx}
+
     # 0.5. Direct Pending Slot Resolution (e.g. bot asked for gender -> user just replies "male" / "m";
     #      or bot asked for age -> user just replies "25")
     if pending_slot == "PASSENGER_GENDER" and re.fullmatch(

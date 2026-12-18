@@ -705,6 +705,48 @@ class RailConversationModel:
                         "pendingPassengerIndex": None,
                     },
                 }
+            if form_intent == "BOOKING_FORM_SELECT_PASSENGER":
+                sel_idx = int(form_action.get("index", 0))
+                live_list = (active_booking_context or {}).get("passengers") or []
+                sel_pax = live_list[sel_idx] if 0 <= sel_idx < len(live_list) else {}
+                sel_name = str(sel_pax.get("name") or f"Passenger #{sel_idx + 1}")
+                sel_meta = ", ".join(
+                    bit for bit in [
+                        f"Age {sel_pax.get('age')}" if sel_pax.get("age") else "",
+                        str(sel_pax.get("gender") or ""),
+                        str(sel_pax.get("berthPreference") or ""),
+                    ] if bit
+                )
+                meta_txt = f" ({sel_meta})" if sel_meta else ""
+                sel_reply = (
+                    f"Selected **Passenger #{sel_idx + 1}: {sel_name}**{meta_txt} ✅ — isme kya edit karna hai{name_suffix}?\n"
+                    f"Seedha likhein: `name ...`, `age 65`, `berth upper`, `female`, ya `remove` (hatane ke liye)!"
+                    if lang != "en"
+                    else f"Selected **Passenger #{sel_idx + 1}: {sel_name}**{meta_txt} ✅ — what would you like to change{name_suffix}?\n"
+                    f"Just reply `name ...`, `age 65`, `berth upper`, `female`, or `remove`!"
+                )
+                return {
+                    "handled": True,
+                    "intent": "BOOKING_FORM_SELECT_PASSENGER",
+                    "confidence": 0.99,
+                    "language": lang,
+                    "reply": sel_reply,
+                    "quickSuggestions": ["Berth Upper krdo", "Remove", "Confirm"],
+                    "suggestedChoices": [],
+                    "bookingAction": None,
+                    "bookingFormAction": None,
+                    "resultQaType": None,
+                    "responseSource": "booking_handoff",
+                    "recommendedTrainNumber": None,
+                    "recommendedClass": None,
+                    "stateUpdates": {
+                        "mode": "EDITING_FORM",
+                        "focusedTrainNumber": train_lbl or None,
+                        "focusedPassengerIndex": sel_idx,
+                        "pendingSlot": "NONE",
+                        "pendingPassengerIndex": None,
+                    },
+                }
             if form_intent == "BOOKING_FORM_VALIDATION_BLOCK":
                 issues = form_action.get("issues") or []
                 snapshot = format_live_booking_snapshot(active_booking_context, lang)
@@ -1066,7 +1108,7 @@ class RailConversationModel:
         else:
             intent, conf = self.predict_intent(raw)
 
-        if intent == "TRAIN_SEARCH" and conf >= 0.45:
+        if intent == "TRAIN_SEARCH" and conf >= 0.45 and not re.fullmatch(r"\d{1,2}", raw):
             return {
                 "handled": False,
                 "intent": "TRAIN_SEARCH",
