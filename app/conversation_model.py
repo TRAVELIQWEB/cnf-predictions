@@ -167,17 +167,25 @@ def _extract_class_code(lower: str) -> str | None:
 
 
 def _extract_ordinal_from_text(lower: str) -> int | None:
-    if re.fullmatch(r"\s*([1-9])\s*", lower):
-        return int(lower.strip())
-    if re.search(r"\b(fifth|5th|panchvi|paanchvi|पांचवी)\b", lower):
+    stripped = lower.strip()
+    if re.fullmatch(r"([1-9])", stripped):
+        return int(stripped)
+    m_opt = re.search(r"\b(?:option|opt|no\.?|number|#)\s*([1-9])(?![aes\d])\b", stripped)
+    if m_opt:
+        return int(m_opt.group(1))
+    # Leading standalone option number like "1 3a", "2 tq", "1 gn" (never matching "1a", "2a", "3a", "3e", "2s")
+    m_lead = re.match(r"^([1-9])(?![aes\d])(?:\s|$)", stripped)
+    if m_lead:
+        return int(m_lead.group(1))
+    if re.search(r"\b(fifth|5th|panchvi|paanchvi|पांचवी)\b", stripped):
         return 5
-    if re.search(r"\b(fourth|4th|chauthi|chautha|चौथी)\b", lower):
+    if re.search(r"\b(fourth|4th|chauthi|chautha|चौथी)\b", stripped):
         return 4
-    if re.search(r"\b(third|3rd|teesri|tisri|teesra|तीसरी)\b", lower):
+    if re.search(r"\b(third|3rd|teesri|tisri|teesra|तीसरी)\b", stripped):
         return 3
-    if re.search(r"\b(second|2nd|dusri|doosri|dusra|दूसरी)\b", lower):
+    if re.search(r"\b(second|2nd|dusri|doosri|dusra|दूसरी)\b", stripped):
         return 2
-    if re.search(r"\b(first|1st|pehli|pahli|pehla|पहली)\b", lower):
+    if re.search(r"\b(first|1st|pehli|pahli|pehla|पहली)\b", stripped):
         return 1
     return None
 
@@ -274,11 +282,15 @@ def resolve_booking_slots_with_context(
     selector = (parsed or {}).get("selector")
     name_hint = (parsed or {}).get("trainNameHint")
 
+    class_ordinal: int | None = None
     if is_followup and last_asst_intent == "BOOK_CLARIFY_CLASS_QUOTA":
         if not train_number and last_rec_train:
             train_number = last_rec_train
-        # Only consume as follow-up if user actually supplied a class or quota
-        if not travel_class and not quota:
+        if ordinal is not None:
+            class_ordinal = ordinal
+            ordinal = None
+        # Consume follow-up when user gives class, quota, OR option number ("1", "2", "1 TQ", "first")!
+        if not travel_class and not quota and class_ordinal is None:
             return None
 
     if is_followup and last_asst_intent == "BOOK_CLARIFY_TRAIN":
@@ -405,35 +417,45 @@ def resolve_booking_slots_with_context(
         ca_list = chosen_train.get("classAvailability") or []
         unique_classes = [str(c.get("travelClass")).upper() for c in ca_list if c.get("travelClass")]
 
-        # If user didn't give class AND train has multiple classes (and user didn't say explicit "ye wala" with 1 confirmed class):
+        # Resolve numbered class pick ("1", "2", "1 TQ", "option 2") on BOOK_CLARIFY_CLASS_QUOTA!
+        if not travel_class and class_ordinal is not None and 1 <= class_ordinal <= len(unique_classes):
+            travel_class = unique_classes[class_ordinal - 1]
+
+        # If user didn't give class AND train has multiple classes:
         if not travel_class and len(unique_classes) > 1:
             cls_lines = []
+            cls_choices: list[dict[str, str]] = []
             sugg: list[str] = []
-            for c in ca_list[:4]:
+            eff_quota = quota or default_quota
+            for idx_c, c in enumerate(ca_list[:4], start=1):
                 cc = str(c.get("travelClass") or "").upper()
                 st = str(c.get("status") or "Tap to check")
                 f_raw = c.get("fare")
                 f_str = f" (₹{int(float(f_raw)):,})" if f_raw and str(f_raw).replace(".", "", 1).isdigit() and float(f_raw) > 0 else ""
-                cls_lines.append(f"• **`{cc}`** — {st}{f_str}")
-                sugg.append(f"{cc} {quota or default_quota}")
-            if default_quota != "TQ" and unique_classes:
+                cls_lines.append(f"{idx_c}. **`{cc}`** — {st}{f_str}")
+                cls_choices.append({
+                    "category": f"Option {idx_c}",
+                    "title": f"{cc} · Quota {eff_quota}{f_str}",
+                    "subtitle": f"{st} — tap ya '{idx_c}' likhein",
+                    "prompt": f"{cc} {eff_quota}",
+                })
+                sugg.append(f"{cc} {eff_quota}")
+            if eff_quota != "TQ" and unique_classes:
                 sugg.append(f"{unique_classes[0]} TQ")
 
             reply = (
-                f"**{t_no} {t_name}** me multiple classes available hain{name_suffix}:\n"
+                f"**{t_no} {t_name}** me kaunsi **Class** book karein{name_suffix}? Neeche click karein ya **`1`–`{len(cls_lines)}`** (ya `{unique_classes[0]} TQ`) likhein:\n"
                 + "\n".join(cls_lines)
-                + f"\n\nKaunsi **Class** aur **Quota** (default: **`{quota or default_quota}`**) me book karein? (Jaise: `{unique_classes[0]}` ya `{unique_classes[0]} TQ`)"
                 if lang != "en"
-                else f"**{t_no} {t_name}** has multiple classes{name_suffix}:\n"
+                else f"Which **Class** should I book on **{t_no} {t_name}**{name_suffix}? Tap an option below or reply **`1`–`{len(cls_lines)}`** (or `{unique_classes[0]} TQ`):\n"
                 + "\n".join(cls_lines)
-                + f"\n\nWhich **Class** and **Quota** (default: **`{quota or default_quota}`**) should I open? (e.g. `{unique_classes[0]}` or `{unique_classes[0]} TQ`)"
             )
             return {
                 "intent": "BOOK_CLARIFY_CLASS_QUOTA",
                 "reply": reply,
                 "bookingAction": None,
                 "quickSuggestions": sugg[:4],
-                "suggestedChoices": [],
+                "suggestedChoices": cls_choices[:4],
                 "recommendedTrainNumber": t_no,
                 "recommendedClass": None,
             }
