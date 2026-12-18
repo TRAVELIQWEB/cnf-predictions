@@ -508,7 +508,7 @@ def extract_passengers_and_contact(
             words.pop()
         if not words:
             continue
-        raw_name = " ".join(words)
+        raw_name = " ".join(w.capitalize() for w in words)
         if all(w.lower() in _STOP_WORDS for w in words):
             continue
         age = int(m.group(2))
