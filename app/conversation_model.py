@@ -615,7 +615,7 @@ class RailConversationModel:
                 seed,
                 [
                     f"Main hoon aapka **AI Rail Assistant**{name_suffix} 🤖🚆 — Indian Railways ka smart travel dost! Neend nahi aati, chai nahi peeta, bas 24×7 confirmed seats, 2-PNR split aur live PNR dhoondhta rehta hoon. Aap bataiye kya seva karoon?",
-                    f"Naam: **AI Rail Assistant**, Kaam: Confirmed seats dhoondhna aur travel agents ki zindagi aasan banana! 😄 100% local server par chalta hoon, super fast speed ke saath.",
+                    f"Naam: **AI Rail Assistant**, Kaam: Confirmed seats, 2-PNR split, PNR status aur charting time seconds me nikaal kar aapki booking aasan banana! 😄",
                 ]
                 if lang != "en"
                 else [
