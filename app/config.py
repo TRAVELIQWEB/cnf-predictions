@@ -19,3 +19,14 @@ MODEL_RELOAD_INTERVAL_SECONDS = max(
     0.0,
     float(os.getenv("MODEL_RELOAD_INTERVAL_SECONDS", "30")),
 )
+# Optional Level 2 CPU-isolated Local LLM (e.g. http://rail-llm:11434 for Ollama or http://rail-llm:8080/v1)
+LOCAL_LLM_URL = os.getenv("LOCAL_LLM_URL", "").strip()
+LOCAL_LLM_MODEL = os.getenv("LOCAL_LLM_MODEL", "qwen2.5:1.5b").strip()
+LOCAL_LLM_TIMEOUT_SECONDS = max(
+    1.0,
+    float(os.getenv("LOCAL_LLM_TIMEOUT_SECONDS", "4.5")),
+)
+LOCAL_LLM_MAX_CONCURRENCY = max(
+    1,
+    int(os.getenv("LOCAL_LLM_MAX_CONCURRENCY", "2")),
+)

@@ -79,6 +79,8 @@ class ConversationModelStore:
         user_name: str | None = None,
         has_previous_results: bool = False,
         previous_route_label: str | None = None,
+        recent_turns: list[dict[str, Any]] | None = None,
+        local_llm_client: Any = None,
     ) -> dict[str, Any]:
         with self._lock:
             model = self._model
@@ -89,4 +91,6 @@ class ConversationModelStore:
             user_name=user_name,
             has_previous_results=has_previous_results,
             previous_route_label=previous_route_label,
+            recent_turns=recent_turns,
+            local_llm_client=local_llm_client,
         )
