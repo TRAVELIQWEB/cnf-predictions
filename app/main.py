@@ -424,6 +424,7 @@ def create_app(
             split_candidates=[
                 c.model_dump() for c in payload.splitCandidates
             ],
+            only_confirmed_connecting=payload.onlyConfirmedConnecting,
             model_store=m_store if m_store.ready else None,
             min_transfer_minutes=payload.minTransferMinutes,
             max_transfer_minutes=payload.maxTransferMinutes,

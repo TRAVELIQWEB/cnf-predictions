@@ -192,6 +192,7 @@ def build_smart_recommendations(
     connecting_leg2_candidates: list[dict[str, Any]],
     model_store: ModelStore | None,
     split_candidates: list[dict[str, Any]] | None = None,
+    only_confirmed_connecting: bool = True,
     min_transfer_minutes: int = 45,
     max_transfer_minutes: int = 360,
     max_recommendations: int = 6,
@@ -366,6 +367,8 @@ def build_smart_recommendations(
                 l1["statusCategory"] == "AVAILABLE"
                 and l2["statusCategory"] == "AVAILABLE"
             )
+            if only_confirmed_connecting and not both_available:
+                continue
             needs_live = not (l1_has_status and l2_has_status)
 
             if l1_has_status and l2_has_status:
@@ -544,6 +547,8 @@ def build_smart_recommendations(
                 l1["statusCategory"] == "AVAILABLE"
                 and l2["statusCategory"] == "AVAILABLE"
             )
+            if only_confirmed_connecting and not both_available:
+                continue
             needs_live = not (l1_has_status and l2_has_status)
             if l1_has_status and l2_has_status:
                 combined_prob = round(

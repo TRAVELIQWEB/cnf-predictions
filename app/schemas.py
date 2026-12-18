@@ -241,6 +241,7 @@ class SearchRecommendRequest(BaseModel):
     connectingLeg1Candidates: list[SearchCandidateTrain] = Field(default_factory=list)
     connectingLeg2Candidates: list[SearchCandidateTrain] = Field(default_factory=list)
     splitCandidates: list[SearchSplitPairCandidate] = Field(default_factory=list)
+    onlyConfirmedConnecting: bool = True
     minTransferMinutes: Annotated[int, Field(ge=15, le=240)] = 45
     maxTransferMinutes: Annotated[int, Field(ge=60, le=720)] = 360
     maxRecommendations: Annotated[int, Field(ge=1, le=10)] = 5
