@@ -5,7 +5,10 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from app.form_edit_parser import extract_active_booking_form_action
+from app.form_edit_parser import (
+    extract_active_booking_form_action,
+    format_live_booking_snapshot,
+)
 from app.portable_nlp import PortableLinearClassifier, PortableWordCharVectorizer
 from app.rail_advisor import (
     advise_class_comfort,
@@ -676,18 +679,59 @@ class RailConversationModel:
                     "recommendedTrainNumber": None,
                     "recommendedClass": None,
                 }
-            if form_intent == "BOOKING_FORM_EDIT_HELP":
-                help_reply = (
-                    f"Bilkul{name_suffix}! Aap upar diye form ko seedha chat se bhi edit kar sakte hain — bas jo badalna ho wo likhein:\n"
-                    "• **Passenger bharna / add karna:** `name Achal Singh age 21 M lower` ya `Priya Sharma 28 F upper`\n"
-                    "• **Existing passenger edit:** `passenger 1 age 25 krdo` ya `berth lower krdo` ya `remove passenger 2`\n"
-                    "• **Mobile / Boarding / Class / Quota:** `mobile 9876543210`, `boarding DLI`, `class 2A`, `quota SS`, `no food`\n"
-                    "Sab sahi ho jaye to bas **`confirm`** likh dein!"
+            if form_intent == "BOOKING_FORM_VALIDATION_BLOCK":
+                issues = form_action.get("issues") or []
+                snapshot = format_live_booking_snapshot(active_booking_context, lang)
+                issue_lines = "\n".join(f"• {iss}" for iss in issues[:4])
+                block_reply = (
+                    f"Abhi form confirm nahi ho sakta{name_suffix} — pehle ye issue fix karna zaroori hai:\n"
+                    f"{issue_lines}\n\n{snapshot}"
                     if lang != "en"
-                    else f"Sure{name_suffix}! You can edit the form directly via chat — just type what to change:\n"
-                    "• **Passenger:** `name Achal Singh age 21 M lower` or `passenger 1 age 25`\n"
-                    "• **Fields:** `mobile 9876543210`, `boarding DLI`, `class 2A`, `quota SS`, `no food`\n"
-                    "Type **`confirm`** whenever you're ready!"
+                    else f"Cannot confirm yet{name_suffix} — please fix these form issues first:\n"
+                    f"{issue_lines}\n\n{snapshot}"
+                )
+                fix_sugg: list[str] = []
+                joined_iss = " ".join(issues).lower()
+                if "duplicate" in joined_iss:
+                    fix_sugg.append("Duplicate hatao")
+                if "16-character" in joined_iss:
+                    fix_sugg.append("Passenger 3 hata do")
+                if "mobile" in joined_iss:
+                    fix_sugg.append("Mobile 9876543210")
+                if not fix_sugg:
+                    fix_sugg = ["Edit form", "Clear all passengers"]
+                return {
+                    "handled": True,
+                    "intent": "BOOKING_FORM_VALIDATION_BLOCK",
+                    "confidence": 0.99,
+                    "language": lang,
+                    "reply": block_reply,
+                    "quickSuggestions": fix_sugg[:4],
+                    "suggestedChoices": [],
+                    "bookingAction": None,
+                    "bookingFormAction": None,
+                    "resultQaType": None,
+                    "responseSource": "booking_handoff",
+                    "recommendedTrainNumber": None,
+                    "recommendedClass": None,
+                }
+            if form_intent == "BOOKING_FORM_EDIT_HELP":
+                snapshot = format_live_booking_snapshot(active_booking_context, lang)
+                snap_block = f"{snapshot}\n\n" if snapshot else ""
+                help_reply = (
+                    f"{snap_block}Bataiye kya edit karna hai{name_suffix}? Seedha likhein:\n"
+                    "• **Replace / Set:** `sirf Vivek Singh 25 M aur Achal Singh 21 M rakho`\n"
+                    "• **Specific Row Edit:** `passenger 2 ka naam Rahul krdo` ya `Achal ka berth lower krdo`\n"
+                    "• **Remove / Dedup:** `passenger 3 hata do`, `2nd aur 3rd hata do`, `duplicate hatao`\n"
+                    "• **Mobile / Boarding / Class:** `mobile 9876543210`, `boarding DLI`, `class 2A`, `no food`\n"
+                    "Sab sahi ho to **`confirm`** likh dein!"
+                    if lang != "en"
+                    else f"{snap_block}Tell me what you'd like to update{name_suffix}:\n"
+                    "• **Replace / Add:** `only Vivek Singh 25 M and Achal Singh 21 M`\n"
+                    "• **Edit Row:** `passenger 2 name Rahul` or `Achal berth lower`\n"
+                    "• **Remove / Dedup:** `remove passenger 3`, `remove 2 and 3`, `remove duplicates`\n"
+                    "• **Fields:** `mobile 9876543210`, `boarding DLI`, `class 2A`, `no food`\n"
+                    "Type **`confirm`** when ready!"
                 )
                 return {
                     "handled": True,
@@ -696,8 +740,8 @@ class RailConversationModel:
                     "language": lang,
                     "reply": help_reply,
                     "quickSuggestions": [
-                        "name Achal Singh age 21 M lower",
-                        "mobile 9876543210",
+                        "Duplicate hatao",
+                        "Passenger 3 hata do",
                         "Confirm",
                     ],
                     "suggestedChoices": [],
@@ -713,6 +757,21 @@ class RailConversationModel:
                 act_type = form_action.get("type")
                 if act_type == "REMOVE_PASSENGER":
                     changes.append(f"Passenger #{int(form_action.get('index', 0)) + 1} remove kar diya")
+                elif act_type == "REMOVE_PASSENGERS":
+                    idx_list = [f"#{int(i) + 1}" for i in (form_action.get("indices") or [])]
+                    changes.append(f"Passengers {', '.join(idx_list)} remove kar diye")
+                elif act_type == "DEDUP_PASSENGERS":
+                    changes.append("Duplicate passengers clean kar diye")
+                elif act_type == "REPLACE_PASSENGERS":
+                    new_p = form_action.get("passengers") or []
+                    if not new_p:
+                        changes.append("Saare passengers clear kar diye")
+                    else:
+                        names_str = ", ".join(
+                            f"**{p['name']}** ({p.get('age') or '?'} {p.get('gender') or ''})".strip()
+                            for p in new_p if p.get("name")
+                        )
+                        changes.append(f"Passenger list update ki: {names_str}")
                 elif act_type == "PATCH_PASSENGER":
                     p = form_action.get("passenger") or {}
                     idx_lbl = f"Passenger #{int(form_action.get('index', 0)) + 1}"
@@ -741,7 +800,7 @@ class RailConversationModel:
                         if p_bits:
                             changes.append(f"Passenger ({', '.join(p_bits)})")
 
-                upd = form_action.get("updates") if act_type in {"PATCH_PASSENGER", "UPSERT_PASSENGERS"} else form_action
+                upd = form_action.get("updates") if act_type in {"PATCH_PASSENGER", "UPSERT_PASSENGERS", "REPLACE_PASSENGERS"} else form_action
                 if isinstance(upd, dict):
                     if upd.get("mobile"):
                         changes.append(f"Mobile **{upd['mobile']}**")
@@ -1333,19 +1392,22 @@ class RailConversationModel:
 
         elif intent == "FORM_EDIT_HELP":
             if active_booking_context:
+                snapshot = format_live_booking_snapshot(active_booking_context, lang)
+                snap_block = f"{snapshot}\n\n" if snapshot else ""
                 reply = (
-                    f"Zaroor{name_suffix}! Aap chat me seedha jo badalna hai wo likh dein — main booking form me turant update kar dunga:\n"
+                    f"{snap_block}Zaroor{name_suffix}! Aap chat me seedha jo badalna hai wo likh dein — main booking form me turant update kar dunga:\n"
                     "• **Passenger:** `name Achal Singh age 21 male lower` ya `passenger 1 ki age 25 krdo`\n"
+                    "• **Remove / Dedup:** `passenger 3 hata do` ya `duplicate hatao`\n"
                     "• **Mobile / Boarding:** `mobile 9876543210` ya `boarding DLI`\n"
-                    "• **Food / Insurance:** `no food` ya `insurance off`\n"
                     "• **Proceed:** Sab sahi hone par **`confirm`** likh dein!"
                     if lang != "en"
-                    else f"Sure{name_suffix}! Just tell me what to update in the booking form:\n"
+                    else f"{snap_block}Sure{name_suffix}! Just tell me what to update in the booking form:\n"
                     "• **Passenger:** `name Achal Singh age 21 male lower` or `passenger 1 age 25`\n"
+                    "• **Remove / Dedup:** `remove passenger 3` or `remove duplicates`\n"
                     "• **Mobile / Boarding:** `mobile 9876543210` or `boarding DLI`\n"
                     "• **Proceed:** Type **`confirm`** whenever you're ready!"
                 )
-                quick_suggestions = ["Confirm", "Mobile 9876543210", "Berth Lower krdo"]
+                quick_suggestions = ["Duplicate hatao", "Confirm", "Berth Lower krdo"]
             else:
                 reply = (
                     f"Booking form abhi open nahi hai{name_suffix}! Pehle apni train select karke **`book`** likhein (ya kisi train card par **Book** click karein), fir aap chat se hi passenger name, age, gender, berth ya mobile number edit kar sakte hain."
