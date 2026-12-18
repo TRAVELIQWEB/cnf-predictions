@@ -263,3 +263,38 @@ class SearchModelInfoResponse(BaseModel):
     trained_at: str | None = None
     station_count: int | None = None
     metrics: dict[str, Any] = Field(default_factory=dict)
+
+
+class ChatConverseRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    prompt: Annotated[str, Field(min_length=1, max_length=600)]
+    userName: str | None = None
+    hasPreviousResults: bool = False
+    previousRouteLabel: str | None = None
+
+
+class ChatSuggestedChoice(BaseModel):
+    category: str
+    title: str
+    subtitle: str
+    prompt: str
+
+
+class ChatConverseResponse(BaseModel):
+    handled: bool
+    intent: str
+    confidence: float
+    language: str = "hinglish"
+    reply: str = ""
+    quickSuggestions: list[str] = Field(default_factory=list)
+    suggestedChoices: list[ChatSuggestedChoice] = Field(default_factory=list)
+    bookingAction: dict[str, Any] | None = None
+    resultQaType: str | None = None
+
+
+class ChatModelInfoResponse(BaseModel):
+    ready: bool
+    model_version: str | None = None
+    trained_at: str | None = None
+    metrics: dict[str, Any] = Field(default_factory=dict)

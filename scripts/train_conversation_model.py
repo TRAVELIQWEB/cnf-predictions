@@ -1,0 +1,311 @@
+"""Train a 100% local, zero-sklearn-artifact multilingual Rail Conversation Intent model.
+
+Outputs: models/conversation_model.joblib (portable across Windows/Linux & Python versions).
+"""
+from __future__ import annotations
+
+import argparse
+import random
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import joblib
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score, f1_score
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import FeatureUnion
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from app.conversation_model import RailConversationModel
+from app.portable_nlp import PortableLinearClassifier, PortableWordCharVectorizer
+
+
+INTENT_SEEDS: dict[str, list[str]] = {
+    "GREETING": [
+        "hi", "hii", "hiii", "hello", "helo", "hey", "heyy", "hlo", "hello there",
+        "hi ai", "hello assistant", "hey buddy", "hi bro", "hello bhai", "hi sir",
+        "good morning", "good afternoon", "good evening", "gm", "namaste", "namaskar",
+        "namaste ji", "pranam", "ram ram", "radhe radhe", "jai shree ram",
+        "hello friend", "hey there", "hi rail ai", "hello train bot",
+        "नमस्ते", "नमस्कार", "हेलो", "हाय", "प्रणाम", "सुप्रभात", "राम राम",
+        "नमस्ते भाई", "हेलो जी", "शुभ प्रभात", "नमस्कार भाऊ",
+    ],
+    "HOW_ARE_YOU": [
+        "how are you", "how r u", "how are you doing", "whats up", "what's up", "wassup",
+        "kaise ho", "kaise ho bhai", "kya haal hai", "kya chal raha hai", "sab badhiya",
+        "kaisa hai", "kese ho", "aur btao", "aur sunao", "sab thik hai",
+        "कैसे हो", "क्या हाल है", "क्या चल रहा है", "आप कैसे हैं",
+        "कसा आहेस", "कसे आहात", "काय चाललंय",
+    ],
+    "CAPABILITIES": [
+        "what can you do", "who are you", "help", "help me", "guide me", "features",
+        "how to use", "how does this work", "what are your features", "tell me about yourself",
+        "kya kar sakte ho", "tum kaun ho", "aap kaun ho", "madad karo", "kaise use kare",
+        "isme kya kya hota hai", "kya help kar sakte ho", "kese chalega ye",
+        "तुम क्या कर सकते हो", "आप कौन हैं", "मदद करो", "कैसे इस्तेमाल करें",
+    ],
+    "THANKS": [
+        "thanks", "thank you", "thank you so much", "thx", "ty", "tysm", "appreciated",
+        "awesome", "great job", "nice", "super", "perfect", "helpful", "love it",
+        "shukriya", "dhanyawad", "bahut badhiya", "mast", "zabardast", "thanks bhai",
+        "thank you yaar", "bohot acha", "sahi hai", "badiya", "good work",
+        "धन्यवाद", "शुक्रिया", "बहुत बढ़िया", "शानदार",
+    ],
+    "GOODBYE": [
+        "bye", "goodbye", "good bye", "ok bye", "see you", "see ya", "take care",
+        "alvida", "chalo bye", "milte hai", "milte hain", "baad me milte hai", "ok done bye",
+        "चलो बाय", "अलविदा", "फिर मिलते हैं", "ठीक है बाय",
+    ],
+    "URGENT_WAITLIST_HELP": [
+        "sab waiting aa raha hai kya karu", "all trains waitlisted what to do",
+        "koi bhi confirm nhi hai urgent hai", "bahut urgent hai confirm seat chahiye",
+        "no confirmed seat available how to get ticket", "waiting hai confirm kaise milega",
+        "urgent travel hai seat nahi mil rahi", "sab wl hai koi jugaad batao",
+        "direct train me seat nhi hai kya karu", "how to get confirmed ticket urgently",
+        "कोई भी सीट कन्फर्म नहीं है क्या करूँ", "बहुत अर्जेंट है टिकट चाहिए",
+    ],
+    "BOOK_COMMAND": [
+        "ye wala book krdo", "yeh wala book kardo", "ye wali train book karo",
+        "first train book krdo", "book first train", "book 1st train", "pehli train book karo",
+        "second train book krdo", "book 2nd train", "dusri train book karo",
+        "third train book karo", "book 3rd train", "teesri train book krdo",
+        "best train book krdo", "book best option", "book this one", "book this train",
+        "iski booking krdo", "sabse sasta book krdo", "cheapest train book karo",
+        "fastest train book krdo", "12952 book krdo", "12952 3a book karo",
+        "15014 sleeper book krdo", "12461 2a book kar do", "ranikhet book krdo",
+        "mandore express book karo", "rajdhani 3a book krdo", "confirm krdo ye wala",
+        "proceed to booking", "ticket bana do first wali ka", "pnr 1 book krdo",
+        "पहली ट्रेन बुक कर दो", "ये वाला बुक कर दो", "दूसरी ट्रेन बुक करो",
+    ],
+    "RESULT_QA": [
+        "sabse fast train kaunsi hai", "which train is fastest", "fastest train konsi hai",
+        "sabse kam time kisme lagega", "shortest duration train",
+        "sabse sasta ticket kaunsa hai", "cheapest train konsi hai", "lowest fare train",
+        "sabse kam kiraya kiska hai", "which is cheapest",
+        "confirm hone ka sabse zyada chance kisme hai", "highest confirmation chance",
+        "kaunsi wl confirm hogi", "best chance train konsi hai",
+        "split me koi confirm hai kya", "any confirmed split option",
+        "subah ki koi train hai", "raat ki train kaunsi hai", "best train konsi hai inme se",
+        "सबसे तेज़ ट्रेन कौन सी है", "सबसे सस्ता टिकट कौन सा है",
+    ],
+    "FAQ_TATKAL": [
+        "tatkal kitne baje khulta hai", "tatkal booking timing", "what time does tatkal open",
+        "tatkal rules", "premium tatkal kya hota hai", "tatkal ac timing", "tatkal sleeper timing",
+        "tatkal me kitne passengers book kar sakte hai", "tatkal ticket refund rules",
+        "tatkal kab book kar sakte hai", "tatkal opening time",
+        "तत्काल कितने बजे खुलता है", "तत्काल के नियम क्या हैं",
+    ],
+    "FAQ_WL_QUOTA": [
+        "gnwl rlwl pqwl difference", "gnwl vs pqwl", "rlwl kya hota hai", "pqwl confirm hota hai kya",
+        "rac kya hota hai", "rac vs wl", "tqwl confirm chance", "kaunsa wl jaldi confirm hota hai",
+        "what is gnwl and rlwl", "difference between gnwl rlwl pqwl", "waitlist types explained",
+        "GNWL और RLWL में क्या फर्क है", "RAC क्या होता है",
+    ],
+    "FAQ_CANCELLATION": [
+        "ticket cancel karu to kitna refund milega", "cancellation charges irctc",
+        "irctc refund rules", "confirm ticket cancel charge", "wl ticket cancel refund",
+        "chart ke baad ticket cancel", "tdr refund rules", "kitna paisa katega cancel karne par",
+        "how much cancellation fee in sleeper 3a", "auto refund for waiting ticket",
+        "टिकट कैंसिल करने पर कितना चार्ज कटता है", "रिफंड नियम क्या हैं",
+    ],
+    "FAQ_CHARTING": [
+        "chart kab banta hai", "charting time rule", "first chart kab prepare hota hai",
+        "second chart timing", "current booking kab khulti hai", "curr avbl kya hota hai",
+        "when is railway chart prepared", "chart preparation timing irctc",
+        "चार्ट कितने घंटे पहले बनता है", "करंट बुकिंग कब खुलती है",
+    ],
+    "FAQ_ARP_RULES": [
+        "arp kitne din ka hota hai", "kitne din pehle ticket book kar sakte hai",
+        "advance reservation period irctc", "how many days before can i book train",
+        "ek pnr me kitne passenger book ho sakte", "max passengers per ticket",
+        "child ticket age limit rules", "senior citizen lower berth quota rules",
+        "boarding point kaise change kare", "boarding station change limit",
+        "कितने दिन पहले टिकट बुक कर सकते हैं", "एक टिकट में कितने लोग जा सकते हैं",
+    ],
+    "FAQ_SPLIT_2PNR": [
+        "split journey kya hota hai", "2 pnr booking kaise kaam karta hai",
+        "same train split kya hai", "same train me seat kaise change hoti hai",
+        "how does split journey work", "what is train jugaad split ticket",
+        "break journey 2 pnr explain", "split ticket safe hai kya",
+        "स्प्लिट जर्नी क्या होता है", "2 PNR टिकट कैसे काम करता है",
+    ],
+    "TRAIN_SEARCH": [
+        "delhi se mumbai kal 3a", "delhi to jodhpur tomorrow sleeper",
+        "jaipur se ahmedabad parso", "ndls to mmct 25 dec 2a",
+        "delhi se jodhpur ranikhet express", "mumbai se pune morning train",
+        "kolkata to delhi rajdhani", "patna se delhi kal only confirmed",
+        "lucknow to delhi tatkal 3a", "bangalore to chennai shatabdi",
+        "agla din check karo", "next day trains", "tatkal me dekho",
+        "return trip", "wapsi ki train dikhao", "sirf sleeper dikhao",
+        "only confirmed dikhao", "sabhi trains dikhao", "show all trains",
+        "from dli", "from nzm", "switch to anvt", "12952", "15014",
+        "दिल्ली से जोधपुर कल स्लीपर", "मुंबई से दिल्ली 3A", "पुणे ते मुंबई उद्या",
+        "pune to goa 15 feb", "chennai to hyderabad tonight", "bhopal to indore",
+    ],
+    "OFF_TOPIC_UNKNOWN": [
+        "aaj mausam kaisa hai", "what is the weather today", "tell me a joke",
+        "joke sunao", "cricket score kya hai", "ipl match winner",
+        "write python code for sorting", "solve 2 + 2", "who is pm of india",
+        "asdfghjkl", "xyz123", "blah blah", "random text here", "hmm ok",
+        "kuch bhi", "test", "testing 123", "abc", "hello world program",
+        "pizza order kar do", "flight ticket chahiye", "hotel book karo",
+        "आज मौसम कैसा है", "कोई जोक सुनाओ", "क्रिकेट स्कोर बताओ",
+    ],
+}
+
+
+def build_training_dataset(seed: int = 42) -> tuple[list[str], list[str]]:
+    rng = random.Random(seed)
+    texts: list[str] = []
+    labels: list[str] = []
+
+    prefixes = ["", "please ", "pls ", "bhai ", "yaar ", "sir ", "hey ", "hello ", "sun "]
+    suffixes = ["", "?", "!", " please", " bhai", " yaar", " batao", " pls"]
+
+    for intent, seeds in INTENT_SEEDS.items():
+        for s in seeds:
+            texts.append(s.lower().strip())
+            labels.append(intent)
+            # Generate light natural variations so classifier generalizes across phrasing & typos
+            for _ in range(8):
+                p = rng.choice(prefixes)
+                sf = rng.choice(suffixes)
+                if intent in {"GREETING", "THANKS", "GOODBYE"} and rng.random() < 0.6:
+                    p = ""
+                if intent == "TRAIN_SEARCH":
+                    p = ""
+                    sf = ""
+                variant = f"{p}{s}{sf}".strip().lower()
+                # Occasional light typo simulation on ASCII words
+                if rng.random() < 0.18 and variant.isascii() and len(variant) > 6:
+                    pos = rng.randint(2, len(variant) - 2)
+                    if variant[pos].isalpha():
+                        variant = variant[:pos] + variant[pos + 1 :]
+                texts.append(variant)
+                labels.append(intent)
+
+    # Extra synthetic TRAIN_SEARCH combinations so real routes NEVER misclassify as small-talk
+    cities = [
+        "delhi", "mumbai", "jodhpur", "jaipur", "pune", "ahmedabad", "kolkata",
+        "chennai", "bangalore", "hyderabad", "lucknow", "patna", "bhopal",
+        "varanasi", "kanpur", "surat", "nagpur", "indore", "kota", "ajmer",
+        "ndls", "dli", "mmct", "csmt", "ju", "jp", "adi", "hwh", "sbc", "pnbe",
+    ]
+    dates = ["", " kal", " parso", " today", " tomorrow", " 20 dec", " 12 feb", " 15 jan"]
+    classes = ["", " sl", " 3a", " 2a", " 1a", " cc", " sleeper", " 3a sl"]
+    connectors = [" se ", " to ", " -> "]
+    for _ in range(420):
+        c1, c2 = rng.sample(cities, 2)
+        conn = rng.choice(connectors)
+        d = rng.choice(dates)
+        cl = rng.choice(classes)
+        extra = rng.choice(["", " confirmed", " split", " tatkal", " train", " only available"])
+        texts.append(f"{c1}{conn}{c2}{d}{cl}{extra}".strip())
+        labels.append("TRAIN_SEARCH")
+
+    return texts, labels
+
+
+def _audit_zero_sklearn(obj: object, path: str = "root", seen: set[int] | None = None) -> list[str]:
+    if seen is None:
+        seen = set()
+    oid = id(obj)
+    if oid in seen:
+        return []
+    seen.add(oid)
+    bad: list[str] = []
+    mod = type(obj).__module__
+    if mod.startswith("sklearn"):
+        bad.append(f"{path}: {mod}.{type(obj).__name__}")
+        return bad
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            bad.extend(_audit_zero_sklearn(v, f"{path}[{k!r}]", seen))
+    elif isinstance(obj, (list, tuple, set)):
+        for i, v in enumerate(obj):
+            bad.extend(_audit_zero_sklearn(v, f"{path}[{i}]", seen))
+    elif hasattr(obj, "__dict__"):
+        for k, v in vars(obj).items():
+            bad.extend(_audit_zero_sklearn(v, f"{path}.{k}", seen))
+    return bad
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=PROJECT_ROOT / "models" / "conversation_model.joblib",
+    )
+    args = parser.parse_args()
+
+    texts, labels = build_training_dataset(seed=42)
+    X_train, X_val, y_train, y_val = train_test_split(
+        texts, labels, test_size=0.18, random_state=42, stratify=labels
+    )
+
+    word_vec = TfidfVectorizer(
+        ngram_range=(1, 2),
+        max_features=4500,
+        sublinear_tf=True,
+        lowercase=True,
+        token_pattern=r"(?u)\b\w+\b",
+    )
+    char_vec = TfidfVectorizer(
+        analyzer="char_wb",
+        ngram_range=(3, 5),
+        max_features=6500,
+        sublinear_tf=True,
+        lowercase=True,
+    )
+    union = FeatureUnion([("word", word_vec), ("char", char_vec)])
+    X_tr = union.fit_transform(X_train)
+    X_va = union.transform(X_val)
+
+    clf = LogisticRegression(
+        C=4.0,
+        max_iter=300,
+        solver="lbfgs",
+    )
+    clf.fit(X_tr, y_train)
+    preds = clf.predict(X_va)
+    acc = float(accuracy_score(y_val, preds))
+    macro_f1 = float(f1_score(y_val, preds, average="macro"))
+
+    # Refit on 100% data for production model
+    X_all = union.fit_transform(texts)
+    clf.fit(X_all, labels)
+
+    model = RailConversationModel()
+    model.vectorizer_ = PortableWordCharVectorizer.from_sklearn_feature_union(union)
+    model.intent_clf_ = PortableLinearClassifier.from_sklearn(clf)
+    now_iso = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    model.model_version = f"conv-{now_iso}"
+    model.trained_at = datetime.now(timezone.utc).isoformat()
+    model.metrics = {
+        "train_samples": len(texts),
+        "num_intents": len(INTENT_SEEDS),
+        "val_accuracy": round(acc, 4),
+        "val_macro_f1": round(macro_f1, 4),
+    }
+
+    bad = _audit_zero_sklearn(model)
+    if bad:
+        raise RuntimeError(f"Non-portable sklearn objects found: {bad[:5]}")
+
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump(model, args.output, compress=3)
+    size_kb = args.output.stat().st_size / 1024.0
+    print(
+        f"Saved {args.output} ({size_kb:.1f} KB) | version={model.model_version} | "
+        f"val_acc={acc:.4f} | val_macro_f1={macro_f1:.4f} | sklearn_objs=0"
+    )
+
+
+if __name__ == "__main__":
+    main()
