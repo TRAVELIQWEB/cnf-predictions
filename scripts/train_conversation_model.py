@@ -96,9 +96,11 @@ INTENT_SEEDS: dict[str, list[str]] = {
     "FAQ_TATKAL": [
         "tatkal kitne baje khulta hai", "tatkal booking timing", "what time does tatkal open",
         "tatkal rules", "premium tatkal kya hota hai", "tatkal ac timing", "tatkal sleeper timing",
+        "agent tatkal timing", "agent ke liye tatkal kab khulta hai", "agent tatkal time 10 30",
+        "can agent book premium tatkal", "agent tatkal booking rules", "b2b agent tatkal time",
         "tatkal me kitne passengers book kar sakte hai", "tatkal ticket refund rules",
         "tatkal kab book kar sakte hai", "tatkal opening time",
-        "तत्काल कितने बजे खुलता है", "तत्काल के नियम क्या हैं",
+        "तत्काल कितने बजे खुलता है", "एजेंट तत्काल टाइमिंग क्या है", "तत्काल के नियम क्या हैं",
     ],
     "FAQ_WL_QUOTA": [
         "gnwl rlwl pqwl difference", "gnwl vs pqwl", "rlwl kya hota hai", "pqwl confirm hota hai kya",
@@ -122,6 +124,7 @@ INTENT_SEEDS: dict[str, list[str]] = {
     "FAQ_ARP_RULES": [
         "arp kitne din ka hota hai", "kitne din pehle ticket book kar sakte hai",
         "advance reservation period irctc", "how many days before can i book train",
+        "opening day agent booking time", "agent arp timing 8 30", "8 30 am agent rule",
         "ek pnr me kitne passenger book ho sakte", "max passengers per ticket",
         "child ticket age limit rules", "senior citizen lower berth quota rules",
         "boarding point kaise change kare", "boarding station change limit",

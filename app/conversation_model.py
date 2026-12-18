@@ -446,14 +446,14 @@ class RailConversationModel:
                     f"I understand it's urgent{name_suffix}! Here are the 3 fastest ways to get a confirmed seat:\n"
                     "1. Check the **Split / 2-PNR** tab — same-train or hub splits often have confirmed seats when direct is WL.\n"
                     "2. Try **Nearby Stations** (e.g. DLI/NZM/DEE for Delhi, BDTS/LTT/CSMT for Mumbai).\n"
-                    "3. Book **Tatkal** 1 day before journey (10:00 AM for AC, 11:00 AM for Sleeper/2S)."
+                    "3. Book **Agent Tatkal** 1 day before journey (**10:30 AM** for AC, **11:30 AM** for Sleeper/2S)."
                 )
             else:
                 reply = (
                     f"Samajh sakta hoon{name_suffix}, urgent travel me waiting tension deta hai! Ye 3 tarike sabse tez confirmed seat dilwate hain:\n"
                     "1. **Split / 2-PNR** tab dekhein — direct WL hone par same-train ya beech ke junction (jaise Jaipur/Kota) se confirmed 2-PNR mil jata hai.\n"
                     "2. **Nearby Stations** try karein (jaise Delhi me DLI/NZM/DEE, Mumbai me BDTS/LTT).\n"
-                    "3. Journey se 1 din pehle **Tatkal** try karein (AC 10:00 AM, Sleeper 11:00 AM)."
+                    "3. Journey se 1 din pehle **Agent Tatkal** try karein (**10:30 AM** AC, **11:30 AM** Sleeper/2S)."
                 )
             quick_suggestions = (
                 ["Tatkal me dekho", "Agla din check karo", "Nearby station dekho"]
@@ -503,18 +503,19 @@ class RailConversationModel:
 
         elif intent == "FAQ_TATKAL":
             reply = (
-                "IRCTC **Tatkal & Premium Tatkal Timings** (Journey se 1 din pehle, origin station date ke hisab se):\n"
-                "• **AC Classes (1A, 2A, 3A, 3E, CC, EC):** Subah **10:00 AM IST**\n"
-                "• **Non-AC Classes (SL, 2S):** Subah **11:00 AM IST**\n"
-                "• **Max Passengers:** 1 Tatkal PNR me max **4 passengers**.\n"
-                "• **Refund:** Confirmed Tatkal ticket par cancellation refund nahi milta (sirf train >3 hrs late/cancelled par full TDR refund milta hai)."
+                "IRCTC **Authorized Agent (B2B) Tatkal Rules** (train origin departure se 1 din pehle):\n"
+                "• **Agent AC Tatkal (1A, 2A, 3A, 3E, CC, EC):** Subah **10:30 AM IST** (10:00–10:30 AM sirf personal ID ke liye hota hai)\n"
+                "• **Agent Non-AC Tatkal (SL, 2S):** Subah **11:30 AM IST** (11:00–11:30 AM sirf personal ID ke liye hota hai)\n"
+                "• **Premium Tatkal (PT):** Authorized Agent IDs par allowed nahi hota.\n"
+                "• **Limit & OTP:** 1 Tatkal PNR me max **4 passengers**; customer mobile OTP mandatory hai.\n"
+                "• **Refund:** Confirmed Tatkal cancel karne par refund nahi milta (sirf train >3 hrs late/cancelled par TDR full refund)."
                 if lang != "en"
-                else "IRCTC **Tatkal Booking Timings** (opens 1 day prior to train origin departure):\n"
-                "• **AC Classes (1A/2A/3A/3E/CC/EC):** **10:00 AM IST**\n"
-                "• **Non-AC Classes (SL/2S):** **11:00 AM IST**\n"
-                "• **Limit:** Max 4 passengers per Tatkal PNR. No refund on confirmed Tatkal cancellations."
+                else "IRCTC **Authorized Agent (B2B) Tatkal Timings** (1 day prior to train origin departure):\n"
+                "• **Agent AC Classes (1A/2A/3A/3E/CC/EC):** **10:30 AM IST** (first 30 min 10:00–10:30 AM restricted for agents)\n"
+                "• **Agent Non-AC Classes (SL/2S):** **11:30 AM IST** (first 30 min 11:00–11:30 AM restricted for agents)\n"
+                "• **Premium Tatkal:** Not permitted on Agent IDs. Max **4 passengers** per Tatkal PNR; no refund on confirmed Tatkal cancellations."
             )
-            quick_suggestions = ["Tatkal me dekho", "WL quota rules batao", "Chart kab banta hai?"]
+            quick_suggestions = ["Tatkal me dekho", "WL quota rules batao", "12952 chart"]
 
         elif intent == "FAQ_WL_QUOTA":
             reply = (
@@ -537,51 +538,54 @@ class RailConversationModel:
 
         elif intent == "FAQ_CANCELLATION":
             reply = (
-                "IRCTC **Ticket Cancellation & Refund Rules** (per passenger):\n"
+                "IRCTC **Agent Ticket Cancellation & Refund Rules** (per passenger):\n"
+                "• **OTP Mandatory:** Agent booking cancel/refund ke liye customer ke registered mobile par OTP verify karna zaroori hai.\n"
                 "• **48+ ghante pehle (Confirmed):** Flat ₹240 (1A/EC), ₹200 (2A/FC), ₹180 (3A/3E/CC), ₹120 (SL), ₹60 (2S) + GST.\n"
-                "• **48 se 12 ghante pehle:** 25% of base fare (subject to min flat charge).\n"
+                "• **48 se 12 ghante pehle:** 25% of base fare (min flat charge).\n"
                 "• **12 se 4 ghante pehle (chart se pehle):** 50% of base fare.\n"
                 "• **Chart banne ke baad (Confirmed):** Koi refund nahi.\n"
-                "• **RAC / Waitlist (e-Ticket):** Chart banne se 30 min pehle cancel par sirf ₹60 clerkage; chart ke baad pure WL e-ticket **auto-cancel & full refund** ho jata hai!"
+                "• **RAC / Waitlist (e-Ticket):** Chart se 30 min pehle tak ₹60 clerkage; chart ke baad pure WL e-ticket **auto-cancel & full refund** ho jata hai!"
                 if lang != "en"
-                else "IRCTC **Cancellation Rules (per passenger)**:\n"
+                else "IRCTC **Agent Cancellation Rules (per passenger)**:\n"
+                "• **OTP Required:** Customer mobile OTP verification is mandatory for agent cancellations & refunds.\n"
                 "• **>48 hrs before departure:** Flat ₹240 (1A/EC), ₹200 (2A), ₹180 (3A/3E/CC), ₹120 (SL), ₹60 (2S) + GST.\n"
                 "• **48–12 hrs:** 25% fare | **12–4 hrs (before chart):** 50% fare.\n"
                 "• **RAC/WL e-Ticket:** ₹60 clerkage up to 30 mins before departure; unconfirmed WL e-tickets auto-refund after charting."
             )
-            quick_suggestions = ["Chart kab banta hai?", "Tatkal kitne baje khulta hai?"]
+            quick_suggestions = ["12952 chart", "Agent Tatkal timing kya hai?"]
 
         elif intent == "FAQ_CHARTING":
             reply = (
                 "IRCTC **Chart Preparation & Current Booking Rules**:\n"
-                "• **1st Chart:** Train departure se lagbhag **4 ghante pehle** banta hai (subah ki trains ka raat ko ~8–9 PM par ban jata hai).\n"
+                "• **1st Chart:** Train departure se lagbhag **4 ghante pehle** banta hai (subah ki trains ka ek raat pehle ~8–9 PM par ban jata hai).\n"
                 "• **2nd (Final) Chart:** Departure se **30 minute pehle** banta hai.\n"
-                "• **Current Booking (`CURR_AVBL`):** 1st chart ke baad bachi hui seats par discount ke saath open hoti hai.\n"
-                "💡 Kisi bhi train ka exact chart time dekhne ke liye bas train number + `chart` likhein (e.g. **`12952 chart`**)!"
+                "• **Current Booking (`CURR_AVBL`):** 1st chart ke baad bachi hui seats par open hoti hai.\n"
+                "💡 Hamare Charting API se kisi bhi train ka **exact station-wise chart time** check karne ke liye train no + `chart` likhein (e.g. **`12952 chart`** ya **`12461 chart`**)!"
                 if lang != "en"
                 else "IRCTC **Charting Rules**:\n"
                 "• **1st Chart:** ~4 hours before departure (evening prior for early-morning trains).\n"
                 "• **2nd Chart:** 30 minutes before departure.\n"
-                "💡 Type any 5-digit train number + `chart` (e.g. **`12952 chart`**) to see its exact station-wise charting schedule!"
+                "💡 Type any 5-digit train number + `chart` (e.g. **`12952 chart`**) to fetch its exact live station-wise charting schedule from our Charting API!"
             )
             quick_suggestions = ["12952 chart", "12461 chart", "Delhi se Jodhpur kal 3A"]
 
         elif intent == "FAQ_ARP_RULES":
             reply = (
-                "IRCTC **Booking & Passenger Rules**:\n"
-                "• **Advance Reservation Period (ARP):** Journey date se **60 din pehle** (journey date chhod kar) booking khulti hai.\n"
+                "IRCTC **Authorized Agent Booking & ARP Rules**:\n"
+                "• **ARP (Advance Reservation Period):** Journey date se **60 din pehle** (journey date chhod kar).\n"
+                "• **Opening Day Agent Timing:** Subah **8:30 AM IST** (8:00–8:30 AM first 30 min sirf personal IDs ke liye hota hai).\n"
                 "• **Max Passengers:** Normal ticket me **6 passengers**, Tatkal me **4 passengers** per PNR.\n"
                 "• **Children:** 0–4 yrs free (no seat); 5–11 yrs half fare (no berth) ya full fare (separate berth).\n"
                 "• **Senior Citizen (SS Quota):** Male 60+ aur Female 45+ ko lower berth preference milti hai.\n"
                 "• **Boarding Point Change:** Chart banne se 24 ghante pehle tak online change kar sakte hain."
                 if lang != "en"
-                else "IRCTC **Key Booking Rules**:\n"
+                else "IRCTC **Authorized Agent Booking & ARP Rules**:\n"
                 "• **ARP:** Bookings open **60 days** in advance (excluding journey date).\n"
-                "• **Passengers:** Max 6 per normal PNR (4 in Tatkal).\n"
-                "• **Senior Citizen Lower Berth:** Men 60+, Women 45+.\n"
-                "• **Boarding Point Change:** Allowed up to 24 hours before departure."
+                "• **Opening Day Agent Window:** **8:30 AM IST** (8:00–8:30 AM restricted for agents).\n"
+                "• **Passengers:** Max 6 per normal PNR (4 in Tatkal). Customer mobile OTP mandatory.\n"
+                "• **Senior Citizen Lower Berth:** Men 60+, Women 45+. **Boarding Change:** Up to 24 hrs prior."
             )
-            quick_suggestions = ["Delhi se Mumbai kal 3A", "Tatkal kitne baje khulta hai?"]
+            quick_suggestions = ["Delhi se Mumbai kal 3A", "Agent Tatkal timing kya hai?"]
 
         elif intent == "FAQ_SPLIT_2PNR":
             reply = (
