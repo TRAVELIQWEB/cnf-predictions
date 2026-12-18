@@ -649,7 +649,8 @@ def extract_active_booking_form_action(
             p = _parse_single_passenger_segment(chunk)
             if p and (p["name"] or p["age"] is not None or p["gender"] or p["berthPreference"]):
                 if (
-                    p["name"]
+                    len(chunks) == 1
+                    and p["name"]
                     and p["age"] is None
                     and not p["gender"]
                     and not p["berthPreference"]
