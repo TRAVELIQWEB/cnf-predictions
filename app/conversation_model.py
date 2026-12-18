@@ -5,6 +5,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from app.form_edit_parser import extract_active_booking_form_action
 from app.portable_nlp import PortableLinearClassifier, PortableWordCharVectorizer
 from app.rail_advisor import (
     advise_class_comfort,
@@ -126,129 +127,6 @@ def _clean_full_user_name(user_name: str | None) -> str:
 def _clean_user_name(user_name: str | None) -> str:
     full = _clean_full_user_name(user_name)
     return full.split()[0] if full else ""
-
-
-_BERTH_MAP = {
-    "lb": "LB", "lower": "LB", "lower berth": "LB",
-    "mb": "MB", "middle": "MB", "middle berth": "MB",
-    "ub": "UB", "upper": "UB", "upper berth": "UB",
-    "sl": "SL", "side lower": "SL",
-    "su": "SU", "side upper": "SU",
-    "ws": "WS", "window": "WS", "window seat": "WS",
-}
-
-
-def extract_active_booking_form_action(
-    prompt: str,
-    active_ctx: dict[str, Any] | None,
-) -> tuple[str | None, dict[str, Any] | None]:
-    """Backend-driven intent & slot extractor when an inline Expert Booking Form is active.
-
-    Clearly distinguishes between:
-    - Confirming the form ("confirm", "haan confirm", "review dikhao", "proceed")
-    - Live editing the form ("mobile ...", "boarding DLI", "class 2A", "quota SS", "no food", "add passenger ...")
-    - Normal conversation / questions (returns (None, None) so the chatbot replies naturally!)
-    """
-    if not active_ctx:
-        return None, None
-
-    raw = (prompt or "").strip()
-    lower = raw.lower()
-    if not raw:
-        return None, None
-
-    # Never treat open questions ("what is my name?", "3e vs 3a?") as form confirm/edit
-    if "?" in raw and not re.search(r"\b(confirm|confrim|proceed|review|mobile|boarding|class|quota|food|insurance|passenger)\b", lower):
-        return None, None
-
-    # 1. Explicit Form Confirmation -> open Review Modal (and then IRCTC in New Tab)
-    if re.fullmatch(
-        r"(?:confirm|confrim|confrm|confirm\s*(?:karo|kro|krdo|kardo|please|pls|hai)?|haan|ha|han|haan\s*confirm|haan\s*book\s*(?:karo|kro|krdo)?|yes|yes\s*confirm|proceed|review|review\s*(?:dikhao|open|karo|kro|modal)?|done|ok\s*(?:confirm|book|proceed|done)?|pay|book\s*confirm|aage\s*badho|final\s*karo|sab\s*sahi\s*hai|सब\s*सही\s*है|कन्फर्म|हाँ|आगे\s*बढ़ो)[\s!.]*",
-        lower,
-        re.IGNORECASE,
-    ):
-        return "BOOKING_FORM_CONFIRM", {"type": "CONFIRM_FORM"}
-
-    # 2. Add passenger via chat ("add passenger Priya Sharma 28 F upper")
-    add_pax_m = re.match(
-        r"^(?:add\s+(?:a\s+)?passenger|passenger\s+add\s*(?:karo|kro|krdo)?|ek\s+passenger\s+add\s*(?:karo|kro|krdo)?)\s*[:,-]?\s*(.+)$",
-        raw,
-        re.IGNORECASE,
-    )
-    if add_pax_m:
-        body = add_pax_m.group(1).strip()
-        pax_m = re.match(
-            r"^([A-Za-z][A-Za-z\s]{1,40}?)\s+(\d{1,2})\s*(m|f|male|female|t)?(?:\s+(side\s*lower|side\s*upper|lower\s*berth|upper\s*berth|middle\s*berth|window\s*seat|lower|upper|middle|window|lb|mb|ub|sl|su|ws))?$",
-            body,
-            re.IGNORECASE,
-        )
-        if pax_m:
-            p_name = re.sub(r"\s+", " ", pax_m.group(1)).strip().title()
-            p_age = int(pax_m.group(2))
-            g_raw = (pax_m.group(3) or "M").strip().upper()
-            p_gender = "F" if g_raw.startswith("F") else ("T" if g_raw.startswith("T") else "M")
-            b_raw = (pax_m.group(4) or "").strip().lower()
-            p_berth = _BERTH_MAP.get(re.sub(r"\s+", " ", b_raw), "")
-            if 1 <= p_age <= 120:
-                return "BOOKING_FORM_EDIT", {
-                    "type": "ADD_PASSENGER",
-                    "passenger": {
-                        "name": p_name,
-                        "age": p_age,
-                        "gender": p_gender,
-                        "berthPreference": p_berth,
-                    },
-                }
-
-    # 3. Live Form Field Updates (mobile, boarding, class, quota, food, insurance)
-    updates: dict[str, Any] = {}
-
-    mob_m = re.match(
-        r"^(?:(?:customer\s*)?(?:mobile|mob|phone|number|no\.?)\s*(?:change|update|set)?\s*[:=-]?\s*)?([6-9]\d{9})(?:\s*(?:krdo|kardo|karo|kro|set|update|kar\s*do))?$",
-        raw,
-        re.IGNORECASE,
-    )
-    if mob_m:
-        updates["mobile"] = mob_m.group(1)
-
-    brd_m = re.search(
-        r"\bboarding(?:\s+station|\s+point)?\s*(?:change|update|set|to)?\s*([a-z]{2,5})\b",
-        raw,
-        re.IGNORECASE,
-    )
-    if brd_m and brd_m.group(1).lower() not in {"point", "station", "change", "karo", "krdo", "kardo"}:
-        updates["boardingStation"] = brd_m.group(1).upper()
-
-    if re.search(r"\b(class|coach|badal|change|switch|krdo|kardo|karo|kro|set)\b", lower) and not _ROUTE_PATTERN_RE.search(raw):
-        for pat, cls_code in _CLASS_PATTERNS:
-            if re.search(pat, lower, re.IGNORECASE):
-                updates["travelClass"] = cls_code
-                break
-
-    if re.search(r"\b(quota|senior\s*citizen|ladies|tatkal|general)\b", lower) and re.search(r"\b(krdo|kardo|karo|kro|change|switch|set|badal|lagao|laga\s*do|quota)\b", lower) and not re.search(r"\b(kya|kitne|rule|timing|kab)\b", lower):
-        if re.search(r"\b(ss|senior\s*citizen)\b", lower):
-            updates["quota"] = "SS"
-        elif re.search(r"\b(ld|ladies)\b", lower):
-            updates["quota"] = "LD"
-        elif re.search(r"\b(tq|tatkal)\b", lower):
-            updates["quota"] = "TQ"
-        elif re.search(r"\b(gn|general)\b", lower):
-            updates["quota"] = "GN"
-
-    if re.search(r"\b(no\s*food|dont\s*want\s*food|don't\s*want\s*food|food\s*(?:nahi|nhi|mat|off|hata|remove)|khana\s*(?:nahi|nhi|mat))\b", lower):
-        updates["dontWantFood"] = True
-    elif re.search(r"\b(want\s*food|food\s*(?:chahiye|on|add|include)|khana\s*chahiye)\b", lower):
-        updates["dontWantFood"] = False
-
-    if re.search(r"\b(no\s*insurance|insurance\s*(?:off|nahi|nhi|hata|remove|mat|false))\b", lower):
-        updates["travelInsurance"] = False
-    elif re.search(r"\b(insurance\s*(?:on|chahiye|add|yes|true|laga))\b", lower):
-        updates["travelInsurance"] = True
-
-    if updates:
-        return "BOOKING_FORM_EDIT", {"type": "UPDATE_FORM", **updates}
-
-    return None, None
 
 
 def _pick_non_repeating_variant(
@@ -776,44 +654,113 @@ class RailConversationModel:
                     "recommendedTrainNumber": None,
                     "recommendedClass": None,
                 }
+            if form_intent == "BOOKING_FORM_EDIT_HELP":
+                help_reply = (
+                    f"Bilkul{name_suffix}! Aap upar diye form ko seedha chat se bhi edit kar sakte hain — bas jo badalna ho wo likhein:\n"
+                    "• **Passenger bharna / add karna:** `name Achal Singh age 21 M lower` ya `Priya Sharma 28 F upper`\n"
+                    "• **Existing passenger edit:** `passenger 1 age 25 krdo` ya `berth lower krdo` ya `remove passenger 2`\n"
+                    "• **Mobile / Boarding / Class / Quota:** `mobile 9876543210`, `boarding DLI`, `class 2A`, `quota SS`, `no food`\n"
+                    "Sab sahi ho jaye to bas **`confirm`** likh dein!"
+                    if lang != "en"
+                    else f"Sure{name_suffix}! You can edit the form directly via chat — just type what to change:\n"
+                    "• **Passenger:** `name Achal Singh age 21 M lower` or `passenger 1 age 25`\n"
+                    "• **Fields:** `mobile 9876543210`, `boarding DLI`, `class 2A`, `quota SS`, `no food`\n"
+                    "Type **`confirm`** whenever you're ready!"
+                )
+                return {
+                    "handled": True,
+                    "intent": "BOOKING_FORM_EDIT_HELP",
+                    "confidence": 0.98,
+                    "language": lang,
+                    "reply": help_reply,
+                    "quickSuggestions": [
+                        "name Achal Singh age 21 M lower",
+                        "mobile 9876543210",
+                        "Confirm",
+                    ],
+                    "suggestedChoices": [],
+                    "bookingAction": None,
+                    "bookingFormAction": None,
+                    "resultQaType": None,
+                    "responseSource": "booking_handoff",
+                    "recommendedTrainNumber": None,
+                    "recommendedClass": None,
+                }
             if form_intent == "BOOKING_FORM_EDIT":
                 changes: list[str] = []
-                if form_action.get("type") == "ADD_PASSENGER":
-                    p = form_action["passenger"]
-                    berth_sfx = f", {p['berthPreference']}" if p.get("berthPreference") else ""
-                    changes.append(
-                        f"Passenger **{p['name']}** ({p['age']}{p['gender']}{berth_sfx}) add kar diya"
-                    )
-                else:
-                    if form_action.get("mobile"):
-                        changes.append(f"Customer mobile **{form_action['mobile']}**")
-                    if form_action.get("boardingStation"):
-                        changes.append(f"Boarding station **{form_action['boardingStation']}**")
-                    if form_action.get("travelClass"):
-                        changes.append(f"Class **{form_action['travelClass']}**")
-                    if form_action.get("quota"):
-                        changes.append(f"Quota **{form_action['quota']}**")
-                    if "dontWantFood" in form_action:
+                act_type = form_action.get("type")
+                if act_type == "REMOVE_PASSENGER":
+                    changes.append(f"Passenger #{int(form_action.get('index', 0)) + 1} remove kar diya")
+                elif act_type == "PATCH_PASSENGER":
+                    p = form_action.get("passenger") or {}
+                    idx_lbl = f"Passenger #{int(form_action.get('index', 0)) + 1}"
+                    p_bits = []
+                    if p.get("name"):
+                        p_bits.append(f"Name **{p['name']}**")
+                    if p.get("age") is not None:
+                        p_bits.append(f"Age **{p['age']}**")
+                    if p.get("gender"):
+                        p_bits.append(f"Gender **{p['gender']}**")
+                    if p.get("berthPreference"):
+                        p_bits.append(f"Berth **{p['berthPreference']}**")
+                    if p_bits:
+                        changes.append(f"{idx_lbl}: {', '.join(p_bits)}")
+                elif act_type == "UPSERT_PASSENGERS":
+                    for p in form_action.get("passengers") or []:
+                        p_bits = []
+                        if p.get("name"):
+                            p_bits.append(f"**{p['name']}**")
+                        if p.get("age") is not None:
+                            p_bits.append(f"Age {p['age']}")
+                        if p.get("gender"):
+                            p_bits.append(p["gender"])
+                        if p.get("berthPreference"):
+                            p_bits.append(p["berthPreference"])
+                        if p_bits:
+                            changes.append(f"Passenger ({', '.join(p_bits)})")
+
+                upd = form_action.get("updates") if act_type in {"PATCH_PASSENGER", "UPSERT_PASSENGERS"} else form_action
+                if isinstance(upd, dict):
+                    if upd.get("mobile"):
+                        changes.append(f"Mobile **{upd['mobile']}**")
+                    if upd.get("boardingStation"):
+                        changes.append(f"Boarding **{upd['boardingStation']}**")
+                    if upd.get("travelClass"):
+                        changes.append(f"Class **{upd['travelClass']}**")
+                    if upd.get("quota"):
+                        changes.append(f"Quota **{upd['quota']}**")
+                    if "dontWantFood" in upd:
                         changes.append(
-                            "Food **No Food**" if form_action["dontWantFood"] else "Food **Included**"
+                            "Food **No Food**" if upd["dontWantFood"] else "Food **Included**"
                         )
-                    if "travelInsurance" in form_action:
+                    if "travelInsurance" in upd:
                         changes.append(
-                            "Travel Insurance **ON**" if form_action["travelInsurance"] else "Travel Insurance **OFF**"
+                            "Travel Insurance **ON**" if upd["travelInsurance"] else "Travel Insurance **OFF**"
                         )
+
+                missing_hint = ""
+                if act_type == "UPSERT_PASSENGERS":
+                    pax_list = form_action.get("passengers") or []
+                    if any(not p.get("gender") for p in pax_list):
+                        missing_hint = (
+                            " (Gender select karna ho to `male` / `female` likh dein ya dropdown se chun lein.)"
+                            if lang != "en"
+                            else " (Tip: specify `male`/`female` or pick Gender in the form.)"
+                        )
+
                 change_txt = ", ".join(changes) or "Booking details"
                 edit_reply = (
-                    f"Done{name_suffix}! {change_txt} booking form me live update kar diya hai ✅ Sab sahi ho to **`confirm`** likh dein!"
+                    f"Done{name_suffix}! {change_txt} booking form me cleanly update kar diya hai ✅{missing_hint} Sab sahi ho to **`confirm`** likh dein!"
                     if lang != "en"
-                    else f"Updated{name_suffix}! Applied {change_txt} to your booking form ✅ Type **`confirm`** whenever you're ready!"
+                    else f"Updated{name_suffix}! Applied {change_txt} to your booking form ✅{missing_hint} Type **`confirm`** when ready!"
                 )
                 return {
                     "handled": True,
                     "intent": "BOOKING_FORM_EDIT",
-                    "confidence": 0.98,
+                    "confidence": 0.99,
                     "language": lang,
                     "reply": edit_reply,
-                    "quickSuggestions": ["Confirm", "Mobile update karo"],
+                    "quickSuggestions": ["Confirm", "Gender Male krdo", "Berth Lower krdo"],
                     "suggestedChoices": [],
                     "bookingAction": None,
                     "bookingFormAction": form_action,

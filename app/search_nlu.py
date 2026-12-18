@@ -125,13 +125,19 @@ _TOKEN_RE = re.compile(r"->|→|[A-Za-z0-9\u0900-\u097F]+(?:[-/][A-Za-z0-9\u0900
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _MOBILE_RE = re.compile(r"(?:\+91[\s-]?|0)?\b([6-9]\d{9})\b")
 _PASSENGER_RE = re.compile(
-    r"\b([A-Za-z]{2,20}(?:[ \t]+[A-Za-z]{2,20}){0,2})[ \t]*[,/\-]?[ \t]*(\d{1,2})[ \t]*(?:yrs?|yr|y)?[ \t]*[,/\-]?[ \t]*(m|f|t|male|female|transgender)\b(?:[ \t]*[,/\-]?[ \t]*(side[ \t]*lower|side[ \t]*upper|lower|middle|upper|window|lb|mb|ub|sl|su|ws|nc)\b)?",
+    r"\b([A-Za-z]{2,20}(?:[ \t]+[A-Za-z]{2,20}){0,3})[ \t]*[,/\-]?[ \t]*(?:(?:age|umar|umra)[ \t]*[:=-]?[ \t]*)?(\d{1,2})[ \t]*(?:yrs?|yr|years?|saal|y)?[ \t]*[,/\-]?[ \t]*(?:(?:gender|sex)[ \t]*[:=-]?[ \t]*)?(m|f|t|male|female|transgender)\b(?:[ \t]*[,/\-]?[ \t]*(?:(?:berth|seat)[ \t]*[:=-]?[ \t]*)?(side[ \t]*lower|side[ \t]*upper|lower|middle|upper|window|lb|mb|ub|sl|su|ws|nc)\b)?",
     re.IGNORECASE,
 )
 _NAME_PREFIX_STRIP = frozenset(
     {
-        "for", "and", "or", "with", "name", "pax", "passenger", "passengers",
-        "mr", "mrs", "ms", "miss", "shri", "smt", "ke", "liye", "aur", "ya",
+        "for", "and", "or", "with", "name", "naam", "nam", "pax", "passenger", "passengers",
+        "mr", "mrs", "ms", "miss", "shri", "smt", "ke", "liye", "aur", "ya", "add", "edit",
+    }
+)
+_NAME_SUFFIX_STRIP = frozenset(
+    {
+        "age", "umar", "umra", "saal", "yr", "yrs", "years", "gender", "sex", "berth", "seat",
+        "ka", "ki", "ke", "is", "hai",
     }
 )
 
@@ -498,6 +504,8 @@ def extract_passengers_and_contact(
         words = orig_name.strip().split()
         while words and (words[0].lower() in _NAME_PREFIX_STRIP or words[0].lower() in _STOP_WORDS):
             words.pop(0)
+        while words and (words[-1].lower() in _NAME_SUFFIX_STRIP or words[-1].lower() in _NAME_PREFIX_STRIP):
+            words.pop()
         if not words:
             continue
         raw_name = " ".join(words)
