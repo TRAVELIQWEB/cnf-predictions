@@ -284,6 +284,7 @@ class ChatConverseRequest(BaseModel):
     previousRouteLabel: str | None = None
     recentTurns: list[ChatTurnItem] = Field(default_factory=list)
     searchContext: dict[str, Any] | None = None
+    activeBookingContext: dict[str, Any] | None = None
 
 
 class ChatSuggestedChoice(BaseModel):
@@ -302,6 +303,7 @@ class ChatConverseResponse(BaseModel):
     quickSuggestions: list[str] = Field(default_factory=list)
     suggestedChoices: list[ChatSuggestedChoice] = Field(default_factory=list)
     bookingAction: dict[str, Any] | None = None
+    bookingFormAction: dict[str, Any] | None = None
     resultQaType: str | None = None
     responseSource: str = "conversation_model"
     recommendedTrainNumber: str | None = None

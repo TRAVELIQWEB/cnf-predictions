@@ -510,6 +510,7 @@ def create_app(
             previous_route_label=payload.previousRouteLabel,
             recent_turns=[t.model_dump() for t in payload.recentTurns],
             search_context=payload.searchContext,
+            active_booking_context=payload.activeBookingContext,
             local_llm_client=llm_client,
         )
         return ChatConverseResponse(**res)

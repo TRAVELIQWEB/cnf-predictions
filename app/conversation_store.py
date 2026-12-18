@@ -81,6 +81,7 @@ class ConversationModelStore:
         previous_route_label: str | None = None,
         recent_turns: list[dict[str, Any]] | None = None,
         search_context: dict[str, Any] | None = None,
+        active_booking_context: dict[str, Any] | None = None,
         local_llm_client: Any = None,
     ) -> dict[str, Any]:
         with self._lock:
@@ -94,5 +95,6 @@ class ConversationModelStore:
             previous_route_label=previous_route_label,
             recent_turns=recent_turns,
             search_context=search_context,
+            active_booking_context=active_booking_context,
             local_llm_client=local_llm_client,
         )

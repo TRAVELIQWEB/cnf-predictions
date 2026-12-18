@@ -107,20 +107,148 @@ def _ist_greeting_phrase(lang: str) -> str:
     return "Good evening"
 
 
-def _clean_user_name(user_name: str | None) -> str:
+def _clean_full_user_name(user_name: str | None) -> str:
     if not user_name:
         return ""
     raw = str(user_name).strip()
-    # Reject agent/login IDs like "HR7042TR" so we never address user as "Hr"
     if not raw or re.search(r"\d", raw):
         return ""
     cleaned = re.sub(r"[^A-Za-z\u0900-\u097F\s]", " ", raw).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
     if not cleaned:
         return ""
-    first = cleaned.split()[0]
-    if len(first) < 2 or first.lower() in {"user", "agent", "anonymous", "system", "admin"}:
+    parts = [p for p in cleaned.split() if len(p) >= 2]
+    if not parts or parts[0].lower() in {"user", "agent", "anonymous", "system", "admin"}:
         return ""
-    return first[0].upper() + first[1:].lower() if first.isascii() else first
+    return " ".join(p[0].upper() + p[1:].lower() if p.isascii() else p for p in parts[:3])
+
+
+def _clean_user_name(user_name: str | None) -> str:
+    full = _clean_full_user_name(user_name)
+    return full.split()[0] if full else ""
+
+
+_BERTH_MAP = {
+    "lb": "LB", "lower": "LB", "lower berth": "LB",
+    "mb": "MB", "middle": "MB", "middle berth": "MB",
+    "ub": "UB", "upper": "UB", "upper berth": "UB",
+    "sl": "SL", "side lower": "SL",
+    "su": "SU", "side upper": "SU",
+    "ws": "WS", "window": "WS", "window seat": "WS",
+}
+
+
+def extract_active_booking_form_action(
+    prompt: str,
+    active_ctx: dict[str, Any] | None,
+) -> tuple[str | None, dict[str, Any] | None]:
+    """Backend-driven intent & slot extractor when an inline Expert Booking Form is active.
+
+    Clearly distinguishes between:
+    - Confirming the form ("confirm", "haan confirm", "review dikhao", "proceed")
+    - Live editing the form ("mobile ...", "boarding DLI", "class 2A", "quota SS", "no food", "add passenger ...")
+    - Normal conversation / questions (returns (None, None) so the chatbot replies naturally!)
+    """
+    if not active_ctx:
+        return None, None
+
+    raw = (prompt or "").strip()
+    lower = raw.lower()
+    if not raw:
+        return None, None
+
+    # Never treat open questions ("what is my name?", "3e vs 3a?") as form confirm/edit
+    if "?" in raw and not re.search(r"\b(confirm|confrim|proceed|review|mobile|boarding|class|quota|food|insurance|passenger)\b", lower):
+        return None, None
+
+    # 1. Explicit Form Confirmation -> open Review Modal (and then IRCTC in New Tab)
+    if re.fullmatch(
+        r"(?:confirm|confrim|confrm|confirm\s*(?:karo|kro|krdo|kardo|please|pls|hai)?|haan|ha|han|haan\s*confirm|haan\s*book\s*(?:karo|kro|krdo)?|yes|yes\s*confirm|proceed|review|review\s*(?:dikhao|open|karo|kro|modal)?|done|ok\s*(?:confirm|book|proceed|done)?|pay|book\s*confirm|aage\s*badho|final\s*karo|sab\s*sahi\s*hai|सब\s*सही\s*है|कन्फर्म|हाँ|आगे\s*बढ़ो)[\s!.]*",
+        lower,
+        re.IGNORECASE,
+    ):
+        return "BOOKING_FORM_CONFIRM", {"type": "CONFIRM_FORM"}
+
+    # 2. Add passenger via chat ("add passenger Priya Sharma 28 F upper")
+    add_pax_m = re.match(
+        r"^(?:add\s+(?:a\s+)?passenger|passenger\s+add\s*(?:karo|kro|krdo)?|ek\s+passenger\s+add\s*(?:karo|kro|krdo)?)\s*[:,-]?\s*(.+)$",
+        raw,
+        re.IGNORECASE,
+    )
+    if add_pax_m:
+        body = add_pax_m.group(1).strip()
+        pax_m = re.match(
+            r"^([A-Za-z][A-Za-z\s]{1,40}?)\s+(\d{1,2})\s*(m|f|male|female|t)?(?:\s+(side\s*lower|side\s*upper|lower\s*berth|upper\s*berth|middle\s*berth|window\s*seat|lower|upper|middle|window|lb|mb|ub|sl|su|ws))?$",
+            body,
+            re.IGNORECASE,
+        )
+        if pax_m:
+            p_name = re.sub(r"\s+", " ", pax_m.group(1)).strip().title()
+            p_age = int(pax_m.group(2))
+            g_raw = (pax_m.group(3) or "M").strip().upper()
+            p_gender = "F" if g_raw.startswith("F") else ("T" if g_raw.startswith("T") else "M")
+            b_raw = (pax_m.group(4) or "").strip().lower()
+            p_berth = _BERTH_MAP.get(re.sub(r"\s+", " ", b_raw), "")
+            if 1 <= p_age <= 120:
+                return "BOOKING_FORM_EDIT", {
+                    "type": "ADD_PASSENGER",
+                    "passenger": {
+                        "name": p_name,
+                        "age": p_age,
+                        "gender": p_gender,
+                        "berthPreference": p_berth,
+                    },
+                }
+
+    # 3. Live Form Field Updates (mobile, boarding, class, quota, food, insurance)
+    updates: dict[str, Any] = {}
+
+    mob_m = re.match(
+        r"^(?:(?:customer\s*)?(?:mobile|mob|phone|number|no\.?)\s*(?:change|update|set)?\s*[:=-]?\s*)?([6-9]\d{9})(?:\s*(?:krdo|kardo|karo|kro|set|update|kar\s*do))?$",
+        raw,
+        re.IGNORECASE,
+    )
+    if mob_m:
+        updates["mobile"] = mob_m.group(1)
+
+    brd_m = re.search(
+        r"\bboarding(?:\s+station|\s+point)?\s*(?:change|update|set|to)?\s*([a-z]{2,5})\b",
+        raw,
+        re.IGNORECASE,
+    )
+    if brd_m and brd_m.group(1).lower() not in {"point", "station", "change", "karo", "krdo", "kardo"}:
+        updates["boardingStation"] = brd_m.group(1).upper()
+
+    if re.search(r"\b(class|coach|badal|change|switch|krdo|kardo|karo|kro|set)\b", lower) and not _ROUTE_PATTERN_RE.search(raw):
+        for pat, cls_code in _CLASS_PATTERNS:
+            if re.search(pat, lower, re.IGNORECASE):
+                updates["travelClass"] = cls_code
+                break
+
+    if re.search(r"\b(quota|senior\s*citizen|ladies|tatkal|general)\b", lower) and re.search(r"\b(krdo|kardo|karo|kro|change|switch|set|badal|lagao|laga\s*do|quota)\b", lower) and not re.search(r"\b(kya|kitne|rule|timing|kab)\b", lower):
+        if re.search(r"\b(ss|senior\s*citizen)\b", lower):
+            updates["quota"] = "SS"
+        elif re.search(r"\b(ld|ladies)\b", lower):
+            updates["quota"] = "LD"
+        elif re.search(r"\b(tq|tatkal)\b", lower):
+            updates["quota"] = "TQ"
+        elif re.search(r"\b(gn|general)\b", lower):
+            updates["quota"] = "GN"
+
+    if re.search(r"\b(no\s*food|dont\s*want\s*food|don't\s*want\s*food|food\s*(?:nahi|nhi|mat|off|hata|remove)|khana\s*(?:nahi|nhi|mat))\b", lower):
+        updates["dontWantFood"] = True
+    elif re.search(r"\b(want\s*food|food\s*(?:chahiye|on|add|include)|khana\s*chahiye)\b", lower):
+        updates["dontWantFood"] = False
+
+    if re.search(r"\b(no\s*insurance|insurance\s*(?:off|nahi|nhi|hata|remove|mat|false))\b", lower):
+        updates["travelInsurance"] = False
+    elif re.search(r"\b(insurance\s*(?:on|chahiye|add|yes|true|laga))\b", lower):
+        updates["travelInsurance"] = True
+
+    if updates:
+        return "BOOKING_FORM_EDIT", {"type": "UPDATE_FORM", **updates}
+
+    return None, None
 
 
 def _pick_non_repeating_variant(
@@ -141,6 +269,41 @@ def _pick_non_repeating_variant(
     return pool[h % len(pool)]
 
 
+def _extract_quota_code(lower: str) -> str | None:
+    if re.search(r"\b(tq|tatkal|तत्काल)\b", lower):
+        return "TQ"
+    if re.search(r"\b(ss|senior\s*citizen|sr\.?\s*citizen|सीनियर)\b", lower):
+        return "SS"
+    if re.search(r"\b(ld|ladies|लेडीज)\b", lower):
+        return "LD"
+    if re.search(r"\b(gn|general|जनरल)\b", lower):
+        return "GN"
+    return None
+
+
+def _extract_class_code(lower: str) -> str | None:
+    for pat, code in _CLASS_PATTERNS:
+        if re.search(pat, lower, re.IGNORECASE):
+            return code
+    return None
+
+
+def _extract_ordinal_from_text(lower: str) -> int | None:
+    if re.fullmatch(r"\s*([1-9])\s*", lower):
+        return int(lower.strip())
+    if re.search(r"\b(fifth|5th|panchvi|paanchvi|पांचवी)\b", lower):
+        return 5
+    if re.search(r"\b(fourth|4th|chauthi|chautha|चौथी)\b", lower):
+        return 4
+    if re.search(r"\b(third|3rd|teesri|tisri|teesra|तीसरी)\b", lower):
+        return 3
+    if re.search(r"\b(second|2nd|dusri|doosri|dusra|दूसरी)\b", lower):
+        return 2
+    if re.search(r"\b(first|1st|pehli|pahli|pehla|पहली)\b", lower):
+        return 1
+    return None
+
+
 def extract_booking_action(prompt: str) -> dict[str, Any] | None:
     text = prompt.strip()
     if not _BOOK_VERB_RE.search(text):
@@ -151,14 +314,10 @@ def extract_booking_action(prompt: str) -> dict[str, Any] | None:
     lower = text.lower()
     train_no_m = re.search(r"\b(\d{5})\b", text)
     train_number = train_no_m.group(1) if train_no_m else None
+    travel_class = _extract_class_code(lower)
+    quota = _extract_quota_code(lower)
 
-    travel_class: str | None = None
-    for pat, code in _CLASS_PATTERNS:
-        if re.search(pat, lower, re.IGNORECASE):
-            travel_class = code
-            break
-
-    ordinal: int | None = None
+    ordinal = _extract_ordinal_from_text(lower)
     selector: str | None = None
     if re.search(r"\b(cheapest|sasta|sasti|kam\s*fare|lowest)\b", lower):
         selector = "cheapest"
@@ -170,14 +329,8 @@ def extract_booking_action(prompt: str) -> dict[str, Any] | None:
         selector = "split_pnr2"
     elif re.search(r"\b(split|2\s*pnr|pnr\s*1)\b", lower):
         selector = "split_pnr1"
-    elif re.search(r"\b(fourth|4th|chauthi|chautha|चौथी)\b", lower):
-        ordinal = 4
-    elif re.search(r"\b(third|3rd|teesri|tisri|teesra|तीसरी)\b", lower):
-        ordinal = 3
-    elif re.search(r"\b(second|2nd|dusri|doosri|dusra|दूसरी)\b", lower):
-        ordinal = 2
     elif re.search(
-        r"\b(first|1st|pehli|pahli|pehla|ye\s*wala|yeh\s*wala|ye\s*wali|yeh\s*wali|this\s*one|this\s*train|iski|iska|best|top|पहली|ये\s*वाला|यह\s*वाला)\b",
+        r"\b(ye\s*wala|yeh\s*wala|ye\s*wali|yeh\s*wali|this\s*one|this\s*train|iski|iska|best|top|ये\s*वाला|यह\s*वाला)\b",
         lower,
     ):
         ordinal = 1
@@ -192,7 +345,7 @@ def extract_booking_action(prompt: str) -> dict[str, Any] | None:
     name_hint: str | None = None
     if not train_number and not ordinal and not selector:
         cleaned = re.sub(
-            r"\b(book|booking|krdo|kardo|kar\s*do|karo|kro|kr|kar\s*de|please|pls|bhai|yaar|train|ticket|wala|wali|ka|ki|ke|me|mein|for|1a|2a|3a|3e|sl|cc|ec|2s|sleeper|confirm|proceed)\b",
+            r"\b(book|booking|krdo|kardo|kar\s*do|karo|kro|kr|kar\s*de|karni|karna|hai|mujhe|please|pls|bhai|yaar|train|ticket|wala|wali|ka|ki|ke|me|mein|for|1a|2a|3a|3e|sl|cc|ec|2s|sleeper|gn|tq|ss|ld|general|tatkal|ladies|senior|citizen|quota|confirm|proceed)\b",
             " ",
             lower,
         )
@@ -201,9 +354,7 @@ def extract_booking_action(prompt: str) -> dict[str, Any] | None:
         if len(cleaned) >= 3:
             name_hint = cleaned
 
-    if not train_number and not ordinal and not selector and not name_hint:
-        ordinal = 1
-        selector = "highlighted_or_best"
+    explicit_target = bool(train_number or ordinal or selector or name_hint)
 
     return {
         "action": "OPEN_BOOKING_MODAL",
@@ -212,6 +363,249 @@ def extract_booking_action(prompt: str) -> dict[str, Any] | None:
         "ordinal": ordinal,
         "selector": selector,
         "travelClass": travel_class,
+        "quota": quota,
+        "explicitTarget": explicit_target,
+    }
+
+
+def resolve_booking_slots_with_context(
+    raw: str,
+    *,
+    search_context: dict[str, Any] | None,
+    lang: str,
+    name_suffix: str,
+    last_asst_intent: str,
+    last_rec_train: str | None,
+    is_followup: bool = False,
+) -> dict[str, Any] | None:
+    """Multi-turn booking slot filler:
+    1. If multiple trains & user didn't pick one -> asks which train (with clickable choices).
+    2. If chosen train has multiple classes & user didn't specify class -> asks class & quota.
+    3. If single train + single class OR user answered in one shot (e.g. '12952 3A GN') ->
+       immediately resolves and returns bookingAction to open the Inline Expert Booking Form!
+    """
+    trains = (search_context or {}).get("trains") or []
+    default_quota = str((search_context or {}).get("quota") or "GN").upper()
+    lower = raw.lower().strip()
+
+    parsed = extract_booking_action(raw) if not is_followup else None
+    train_number = (parsed or {}).get("trainNumber") or (re.search(r"\b(\d{5})\b", raw).group(1) if re.search(r"\b(\d{5})\b", raw) else None)
+    travel_class = (parsed or {}).get("travelClass") or _extract_class_code(lower)
+    quota = (parsed or {}).get("quota") or _extract_quota_code(lower)
+    ordinal = (parsed or {}).get("ordinal") if parsed else _extract_ordinal_from_text(lower)
+    selector = (parsed or {}).get("selector")
+    name_hint = (parsed or {}).get("trainNameHint")
+
+    if is_followup and last_asst_intent == "BOOK_CLARIFY_CLASS_QUOTA":
+        if not train_number and last_rec_train:
+            train_number = last_rec_train
+        # Only consume as follow-up if user actually supplied a class or quota
+        if not travel_class and not quota:
+            return None
+
+    if is_followup and last_asst_intent == "BOOK_CLARIFY_TRAIN":
+        if not train_number and not ordinal and not name_hint:
+            # Check if user typed part of a train name (e.g. "rajdhani", "swarn nagari")
+            cleaned_hint = re.sub(
+                r"\b(1a|2a|3a|3e|sl|cc|ec|2s|sleeper|gn|tq|ss|ld|general|tatkal|ladies|senior|quota|train|book|karo|krdo|wali|wala)\b",
+                " ",
+                lower,
+            )
+            cleaned_hint = re.sub(r"[^a-z\s]", " ", cleaned_hint)
+            cleaned_hint = re.sub(r"\s+", " ", cleaned_hint).strip()
+            if len(cleaned_hint) >= 3:
+                name_hint = cleaned_hint
+        if not train_number and not ordinal and not name_hint:
+            return None
+
+    # Split PNR 1 / PNR 2 bypasses direct-train clarification
+    if selector in {"split_pnr1", "split_pnr2"}:
+        return {
+            "intent": "BOOK_COMMAND",
+            "reply": (
+                f"Done{name_suffix}! Selected **Split PNR** ka booking form open kar raha hoon."
+                if lang != "en"
+                else f"Done{name_suffix}! Opening the booking form for your selected **Split PNR**."
+            ),
+            "bookingAction": {
+                "action": "OPEN_BOOKING_MODAL",
+                "trainNumber": None,
+                "trainNameHint": None,
+                "ordinal": None,
+                "selector": selector,
+                "travelClass": travel_class,
+                "quota": quota,
+            },
+            "quickSuggestions": [],
+            "suggestedChoices": [],
+            "recommendedTrainNumber": None,
+            "recommendedClass": travel_class,
+        }
+
+    # Resolve target train from live searchContext.trains
+    chosen_train: dict[str, Any] | None = None
+    if trains:
+        if train_number:
+            chosen_train = next((t for t in trains if str(t.get("trainNumber")) == train_number), None)
+        if not chosen_train and name_hint:
+            chosen_train = next(
+                (t for t in trains if name_hint in str(t.get("trainName") or "").lower()),
+                None,
+            )
+        if not chosen_train and ordinal and 1 <= ordinal <= len(trains):
+            chosen_train = trains[ordinal - 1]
+        if not chosen_train and selector == "cheapest":
+            chosen_train = sorted(
+                trains,
+                key=lambda t: min(
+                    [float(c["fare"]) for c in (t.get("classAvailability") or []) if c.get("fare") and float(c["fare"]) > 0]
+                    or [999999.0]
+                ),
+            )[0]
+        elif not chosen_train and selector == "fastest":
+            chosen_train = sorted(trains, key=lambda t: t.get("durationMinutes") or 99999)[0]
+        elif not chosen_train and selector == "earliest":
+            chosen_train = sorted(trains, key=lambda t: str(t.get("departureTime") or "99:99"))[0]
+        elif not chosen_train and selector in {"highlighted_or_best", "best"}:
+            chosen_train = trains[0]
+        elif not chosen_train and len(trains) == 1:
+            chosen_train = trains[0]
+
+    # Case 1: Multiple trains available & user didn't specify which train -> ASK TRAIN!
+    if trains and len(trains) > 1 and not chosen_train:
+        lines: list[str] = []
+        choices: list[dict[str, str]] = []
+        for idx, tr in enumerate(trains[:5], start=1):
+            t_no = str(tr.get("trainNumber") or "")
+            t_name = str(tr.get("trainName") or "")
+            dep = tr.get("departureTime") or "--"
+            arr = tr.get("arrivalTime") or "--"
+            ca_list = tr.get("classAvailability") or []
+            cls_parts = []
+            for c in ca_list[:3]:
+                cf = c.get("fare")
+                cf_txt = (
+                    f" (₹{int(float(cf))})"
+                    if cf and str(cf).replace(".", "", 1).isdigit() and float(cf) > 0
+                    else ""
+                )
+                cls_parts.append(f"{c.get('travelClass')}: {c.get('status') or 'Check'}{cf_txt}")
+            cls_summary = ", ".join(cls_parts)
+            lines.append(f"{idx}. **{t_no} {t_name}** ({dep} → {arr}){f' · {cls_summary}' if cls_summary else ''}")
+            first_cls = ca_list[0].get("travelClass") if len(ca_list) == 1 else ""
+            prompt_val = f"{t_no} {first_cls}".strip() if first_cls else t_no
+            choices.append({
+                "category": f"Option {idx}",
+                "title": f"{t_no} — {t_name}",
+                "subtitle": f"{dep} → {arr}{f' · {cls_summary}' if cls_summary else ''}",
+                "prompt": prompt_val,
+            })
+
+        ex_no = str(trains[0].get("trainNumber") or "12952")
+        ex_cls = str(((trains[0].get("classAvailability") or [{}])[0]).get("travelClass") or "3A")
+        reply = (
+            f"Kaunsi train book karni hai{name_suffix}? Neeche se choose karein ya **Train Number** (aur chahein to **Class + Quota** ek hi line me, jaise `{ex_no} {ex_cls} {default_quota}`) likhein:\n"
+            + "\n".join(lines)
+            if lang != "en"
+            else f"Which train would you like to book{name_suffix}? Pick one below or type the **Train Number** (optionally with **Class & Quota** in one line, e.g. `{ex_no} {ex_cls} {default_quota}`):\n"
+            + "\n".join(lines)
+        )
+        return {
+            "intent": "BOOK_CLARIFY_TRAIN",
+            "reply": reply,
+            "bookingAction": None,
+            "quickSuggestions": [f"{ex_no} {ex_cls} {default_quota}", f"{ex_no} {ex_cls} TQ"],
+            "suggestedChoices": choices[:4],
+            "recommendedTrainNumber": None,
+            "recommendedClass": None,
+        }
+
+    # Case 2: Train is resolved -> check if multiple classes exist & class wasn't specified!
+    if chosen_train:
+        t_no = str(chosen_train.get("trainNumber") or "")
+        t_name = str(chosen_train.get("trainName") or "")
+        ca_list = chosen_train.get("classAvailability") or []
+        unique_classes = [str(c.get("travelClass")).upper() for c in ca_list if c.get("travelClass")]
+
+        # If user didn't give class AND train has multiple classes (and user didn't say explicit "ye wala" with 1 confirmed class):
+        if not travel_class and len(unique_classes) > 1:
+            cls_lines = []
+            sugg: list[str] = []
+            for c in ca_list[:4]:
+                cc = str(c.get("travelClass") or "").upper()
+                st = str(c.get("status") or "Tap to check")
+                f_raw = c.get("fare")
+                f_str = f" (₹{int(float(f_raw)):,})" if f_raw and str(f_raw).replace(".", "", 1).isdigit() and float(f_raw) > 0 else ""
+                cls_lines.append(f"• **`{cc}`** — {st}{f_str}")
+                sugg.append(f"{cc} {quota or default_quota}")
+            if default_quota != "TQ" and unique_classes:
+                sugg.append(f"{unique_classes[0]} TQ")
+
+            reply = (
+                f"**{t_no} {t_name}** me multiple classes available hain{name_suffix}:\n"
+                + "\n".join(cls_lines)
+                + f"\n\nKaunsi **Class** aur **Quota** (default: **`{quota or default_quota}`**) me book karein? (Jaise: `{unique_classes[0]}` ya `{unique_classes[0]} TQ`)"
+                if lang != "en"
+                else f"**{t_no} {t_name}** has multiple classes{name_suffix}:\n"
+                + "\n".join(cls_lines)
+                + f"\n\nWhich **Class** and **Quota** (default: **`{quota or default_quota}`**) should I open? (e.g. `{unique_classes[0]}` or `{unique_classes[0]} TQ`)"
+            )
+            return {
+                "intent": "BOOK_CLARIFY_CLASS_QUOTA",
+                "reply": reply,
+                "bookingAction": None,
+                "quickSuggestions": sugg[:4],
+                "suggestedChoices": [],
+                "recommendedTrainNumber": t_no,
+                "recommendedClass": None,
+            }
+
+        # Single class OR user gave both train + class (even in one query like "12952 3A GN") -> OPEN FORM NOW!
+        resolved_class = travel_class or (unique_classes[0] if unique_classes else None)
+        resolved_quota = quota or default_quota
+        return {
+            "intent": "BOOK_COMMAND",
+            "reply": (
+                f"Done{name_suffix}! **{t_no} {t_name}** ({resolved_class or 'best class'} · Quota `{resolved_quota}`) ka booking form open kar raha hoon — aap chahein to form manually edit karein ya chat me bol kar (`mobile ...`, `boarding ...`, `add passenger ...`), aur ready hone par **`confirm`** likh dein!"
+                if lang != "en"
+                else f"Done{name_suffix}! Opening the booking form for **{t_no} {t_name}** ({resolved_class or 'best class'} · Quota `{resolved_quota}`) — edit manually or via chat, then type **`confirm`**!"
+            ),
+            "bookingAction": {
+                "action": "OPEN_BOOKING_MODAL",
+                "trainNumber": t_no,
+                "trainNameHint": None,
+                "ordinal": None,
+                "selector": None,
+                "travelClass": resolved_class,
+                "quota": resolved_quota,
+            },
+            "quickSuggestions": [],
+            "suggestedChoices": [],
+            "recommendedTrainNumber": t_no,
+            "recommendedClass": resolved_class,
+        }
+
+    # Fallback when searchContext wasn't passed but hasPreviousResults is True
+    return {
+        "intent": "BOOK_COMMAND",
+        "reply": (
+            f"Bilkul{name_suffix}! Selected train ka booking form open kar raha hoon — details check karke **`confirm`** likh dein."
+            if lang != "en"
+            else f"Sure{name_suffix}! Opening the booking form for your selected train."
+        ),
+        "bookingAction": {
+            "action": "OPEN_BOOKING_MODAL",
+            "trainNumber": train_number,
+            "trainNameHint": name_hint,
+            "ordinal": ordinal or 1,
+            "selector": selector or "highlighted_or_best",
+            "travelClass": travel_class,
+            "quota": quota,
+        },
+        "quickSuggestions": [],
+        "suggestedChoices": [],
+        "recommendedTrainNumber": train_number,
+        "recommendedClass": travel_class,
     }
 
 
@@ -342,16 +736,92 @@ class RailConversationModel:
         previous_route_label: str | None = None,
         recent_turns: list[dict[str, Any]] | None = None,
         search_context: dict[str, Any] | None = None,
+        active_booking_context: dict[str, Any] | None = None,
         local_llm_client: Any = None,
     ) -> dict[str, Any]:
         raw = (prompt or "").strip()
         turns = recent_turns or []
         lang = _detect_language(raw, turns)
+        full_name = _clean_full_user_name(user_name)
         name = _clean_user_name(user_name)
         name_suffix = f" {name}" if name else ""
         greeting_time = _ist_greeting_phrase(lang)
         turn_count = len(turns)
         seed = f"{raw.lower()}|{name}|{turn_count}"
+
+        # 0. Active Inline Booking Form Handoff (Backend decides cleanly: confirm vs live edit vs normal chat!)
+        form_intent, form_action = extract_active_booking_form_action(
+            raw, active_booking_context
+        )
+        if form_intent and form_action:
+            train_lbl = str((active_booking_context or {}).get("trainNumber") or "")
+            if form_intent == "BOOKING_FORM_CONFIRM":
+                confirm_reply = (
+                    f"Perfect{name_suffix}! **{train_lbl or 'Ticket'}** ki details validate karke **Review Modal** open kar raha hoon — final **Confirm & Pay** dabate hi IRCTC naye tab me khul jayega! 🚀"
+                    if lang != "en"
+                    else f"Got it{name_suffix}! Validating **{train_lbl or 'your ticket'}** and opening the **Review Modal** — click **Confirm & Pay** to open IRCTC in a new tab! 🚀"
+                )
+                return {
+                    "handled": True,
+                    "intent": "BOOKING_FORM_CONFIRM",
+                    "confidence": 0.99,
+                    "language": lang,
+                    "reply": confirm_reply,
+                    "quickSuggestions": [],
+                    "suggestedChoices": [],
+                    "bookingAction": None,
+                    "bookingFormAction": form_action,
+                    "resultQaType": None,
+                    "responseSource": "booking_handoff",
+                    "recommendedTrainNumber": None,
+                    "recommendedClass": None,
+                }
+            if form_intent == "BOOKING_FORM_EDIT":
+                changes: list[str] = []
+                if form_action.get("type") == "ADD_PASSENGER":
+                    p = form_action["passenger"]
+                    berth_sfx = f", {p['berthPreference']}" if p.get("berthPreference") else ""
+                    changes.append(
+                        f"Passenger **{p['name']}** ({p['age']}{p['gender']}{berth_sfx}) add kar diya"
+                    )
+                else:
+                    if form_action.get("mobile"):
+                        changes.append(f"Customer mobile **{form_action['mobile']}**")
+                    if form_action.get("boardingStation"):
+                        changes.append(f"Boarding station **{form_action['boardingStation']}**")
+                    if form_action.get("travelClass"):
+                        changes.append(f"Class **{form_action['travelClass']}**")
+                    if form_action.get("quota"):
+                        changes.append(f"Quota **{form_action['quota']}**")
+                    if "dontWantFood" in form_action:
+                        changes.append(
+                            "Food **No Food**" if form_action["dontWantFood"] else "Food **Included**"
+                        )
+                    if "travelInsurance" in form_action:
+                        changes.append(
+                            "Travel Insurance **ON**" if form_action["travelInsurance"] else "Travel Insurance **OFF**"
+                        )
+                change_txt = ", ".join(changes) or "Booking details"
+                edit_reply = (
+                    f"Done{name_suffix}! {change_txt} booking form me live update kar diya hai ✅ Sab sahi ho to **`confirm`** likh dein!"
+                    if lang != "en"
+                    else f"Updated{name_suffix}! Applied {change_txt} to your booking form ✅ Type **`confirm`** whenever you're ready!"
+                )
+                return {
+                    "handled": True,
+                    "intent": "BOOKING_FORM_EDIT",
+                    "confidence": 0.98,
+                    "language": lang,
+                    "reply": edit_reply,
+                    "quickSuggestions": ["Confirm", "Mobile update karo"],
+                    "suggestedChoices": [],
+                    "bookingAction": None,
+                    "bookingFormAction": form_action,
+                    "resultQaType": None,
+                    "responseSource": "booking_handoff",
+                    "recommendedTrainNumber": None,
+                    "recommendedClass": None,
+                }
 
         last_asst_turn = next(
             (t for t in reversed(turns) if t.get("role") == "assistant"),
@@ -366,6 +836,34 @@ class RailConversationModel:
             if m_offer:
                 last_rec_train = m_offer.group(1) or m_offer.group(3)
                 last_rec_class = (m_offer.group(2) or m_offer.group(4) or "").upper() or None
+
+        # 0.5. Multi-turn Booking Slot-Filling Follow-Up (user answering our train / class / quota question!)
+        if has_previous_results and last_asst_intent in {"BOOK_CLARIFY_TRAIN", "BOOK_CLARIFY_CLASS_QUOTA"} and not _ROUTE_PATTERN_RE.search(raw):
+            slot_res = resolve_booking_slots_with_context(
+                raw,
+                search_context=search_context,
+                lang=lang,
+                name_suffix=name_suffix,
+                last_asst_intent=last_asst_intent,
+                last_rec_train=last_rec_train,
+                is_followup=True,
+            )
+            if slot_res:
+                return {
+                    "handled": True,
+                    "intent": slot_res["intent"],
+                    "confidence": 0.99,
+                    "language": lang,
+                    "reply": slot_res["reply"],
+                    "quickSuggestions": slot_res["quickSuggestions"],
+                    "suggestedChoices": slot_res["suggestedChoices"],
+                    "bookingAction": slot_res["bookingAction"],
+                    "bookingFormAction": None,
+                    "resultQaType": None,
+                    "responseSource": "booking_slot_filler",
+                    "recommendedTrainNumber": slot_res["recommendedTrainNumber"],
+                    "recommendedClass": slot_res["recommendedClass"],
+                }
 
         # 1. Fast exact greeting check
         if _GREETING_EXACT_RE.match(raw):
@@ -391,6 +889,7 @@ class RailConversationModel:
                 "quickSuggestions": [],
                 "suggestedChoices": [],
                 "bookingAction": None,
+                "bookingFormAction": None,
                 "resultQaType": None,
                 "responseSource": "router",
                 "recommendedTrainNumber": None,
@@ -409,6 +908,7 @@ class RailConversationModel:
                 "quickSuggestions": [],
                 "suggestedChoices": [],
                 "bookingAction": None,
+                "bookingFormAction": None,
                 "resultQaType": None,
                 "responseSource": "router",
                 "recommendedTrainNumber": None,
@@ -419,6 +919,7 @@ class RailConversationModel:
             intent = "OFF_TOPIC_UNKNOWN"
 
         booking_action: dict[str, Any] | None = None
+        booking_form_action: dict[str, Any] | None = None
         result_qa_type: str | None = None
         suggested_choices: list[dict[str, str]] = []
         quick_suggestions: list[str] = []
@@ -642,20 +1143,36 @@ class RailConversationModel:
             )
             quick_suggestions = ["Delhi se Jodhpur kal 3A", "Ek joke sunao"]
 
+        elif intent == "USER_NAME_QUERY":
+            if full_name:
+                if lang == "hi":
+                    reply = f"आपका नाम **{full_name}** है! 😊 बताइए {name}, आज किस रूट की कन्फर्म ट्रेन ढूँढनी है?"
+                elif lang == "en":
+                    reply = f"Your name is **{full_name}**! 😊 How can I help you today, {name}?"
+                else:
+                    reply = f"Aapka naam **{full_name}** hai! 😊 Bataiye {name}, aaj kahan ki confirm ticket nikaalein?"
+            else:
+                reply = (
+                    "Abhi mujhe aapke account me aapka naam nahi dikh raha 😊 Par koi baat nahi, main hamesha aapki help ke liye ready hoon — bataiye kahan ki train dekhni hai?"
+                    if lang != "en"
+                    else "I don't see your name on this session yet 😊 No worries — tell me where you'd like to travel!"
+                )
+            quick_suggestions = ["Tumhara naam kya hai?", "Delhi se Mumbai aaj confirm ticket", "Kya-kya kar sakte ho?"]
+
         elif intent == "BOT_PERSONALITY":
             reply = _pick_non_repeating_variant(
                 seed,
                 [
-                    f"Main hoon aapka **AI Rail Assistant**{name_suffix} 🤖🚆 — Indian Railways ka smart travel dost! Neend nahi aati, chai nahi peeta, bas 24×7 confirmed seats, 2-PNR split aur live PNR dhoondhta rehta hoon. Aap bataiye kya seva karoon?",
-                    f"Naam: **AI Rail Assistant**, Kaam: Confirmed seats, 2-PNR split, PNR status aur charting time seconds me nikaal kar aapki booking aasan banana! 😄",
+                    f"Main ek **AI Rail Model (AI Rail Assistant)** hoon{name_suffix} 🤖🚆 — mujhe **Coderlala Technologies** ke developers ne special taur par Indian Railways search, confirmed 2-PNR split, confirmation prediction aur instant booking ko super-fast banane ke liye design aur train kiya hai! 🚀 Bataiye aaj aapki kya seva karoon?",
+                    f"Mera naam **AI Rail Assistant** hai{name_suffix} ✨ — ek smart Indian Railways AI Model, jise **Coderlala Technologies** ke developers ne banaya hai! Kaam: seconds me confirmed seats, 2-PNR split, live PNR aur seamless booking ready karna! 😊",
                 ]
                 if lang != "en"
                 else [
-                    f"I'm your **AI Rail Assistant**{name_suffix} 🤖🚆 — a 24×7 Indian Railways smart companion built to find confirmed seats, 2-PNR splits, live PNR & charting times in milliseconds!",
+                    f"I'm **AI Rail Assistant**{name_suffix} 🤖🚆 — an intelligent Indian Railways AI model crafted and trained by the developers at **Coderlala Technologies** to make confirmed ticket discovery, 2-PNR splits, live PNR checks, and instant booking effortless! 🚀 How can I help you today?",
                 ],
                 turns,
             )
-            quick_suggestions = ["Kya-kya kar sakte ho?", "Ek railway joke sunao", "Delhi se Mumbai kal 3A"]
+            quick_suggestions = ["Kya-kya kar sakte ho?", "Mera naam kya hai?", "Delhi se Mumbai aaj confirm ticket"]
 
         elif intent == "JOKE_SHAYARI":
             reply = _pick_non_repeating_variant(
@@ -817,28 +1334,33 @@ class RailConversationModel:
             )
 
         elif intent == "BOOK_COMMAND":
-            booking_action = extract_booking_action(raw) or {
-                "action": "OPEN_BOOKING_MODAL",
-                "trainNumber": None,
-                "trainNameHint": None,
-                "ordinal": 1,
-                "selector": "highlighted_or_best",
-                "travelClass": None,
-            }
             if not has_previous_results:
                 booking_action = None
                 reply = (
-                    f"{name + ', pehle' if name else 'Pehle'} apna route aur date search kar lijiye (jaise: `Delhi se Jodhpur kal 3A`), fir jaise hi aap bolenge `ye wala book krdo`, main turant booking modal open kar dunga!"
+                    f"{name + ', pehle' if name else 'Pehle'} apna route aur date search kar lijiye (jaise: `Delhi se Jodhpur kal 3A`), fir jaise hi aap bolenge `book`, main turant train/class confirm karke booking form open kar dunga!"
                     if lang != "en"
-                    else f"{name + ', please' if name else 'Please'} search your route and date first (e.g. `Delhi to Jodhpur tomorrow 3A`) — then just say `book the first one` and I'll open booking immediately!"
+                    else f"{name + ', please' if name else 'Please'} search your route and date first (e.g. `Delhi to Jodhpur tomorrow 3A`) — then just say `book` and I'll guide you straight into the booking form!"
                 )
                 suggested_choices = build_default_choices(lang)
             else:
-                reply = (
-                    f"Bilkul{name_suffix}! Main aapke liye selected train ka booking modal open kar raha hoon — details verify karke bas **Continue to Booking** dabaiye."
-                    if lang != "en"
-                    else f"Sure{name_suffix}! Opening the booking confirmation modal for your selected train — just review and click **Continue to Booking**."
+                slot_res = resolve_booking_slots_with_context(
+                    raw,
+                    search_context=search_context,
+                    lang=lang,
+                    name_suffix=name_suffix,
+                    last_asst_intent=last_asst_intent,
+                    last_rec_train=last_rec_train,
+                    is_followup=False,
                 )
+                if slot_res:
+                    intent = slot_res["intent"]
+                    reply = slot_res["reply"]
+                    booking_action = slot_res["bookingAction"]
+                    quick_suggestions = slot_res["quickSuggestions"]
+                    suggested_choices = slot_res["suggestedChoices"]
+                    recommended_train_no = slot_res["recommendedTrainNumber"]
+                    recommended_class = slot_res["recommendedClass"]
+                    response_source = "booking_slot_filler"
 
         elif intent == "RESULT_QA":
             result_qa_type = extract_result_qa_type(raw)
@@ -1065,6 +1587,7 @@ class RailConversationModel:
             "quickSuggestions": quick_suggestions,
             "suggestedChoices": suggested_choices,
             "bookingAction": booking_action,
+            "bookingFormAction": booking_form_action,
             "resultQaType": result_qa_type,
             "responseSource": response_source,
             "recommendedTrainNumber": recommended_train_no,

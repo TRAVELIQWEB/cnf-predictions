@@ -74,11 +74,28 @@ INTENT_SEEDS: dict[str, list[str]] = {
         "love this chatbot", "impressive", "you are very helpful",
         "तुम बहुत अच्छे हो", "बहुत स्मार्ट हो",
     ],
+    "USER_NAME_QUERY": [
+        "what is my name", "whats my name", "what's my name", "tell me my name",
+        "do you know my name", "who am i", "say my name", "my name",
+        "mera naam kya hai", "mera name kya hai", "mera naam batao", "mera naam btao",
+        "tumhe mera naam pata hai", "tumhe mera naam pata hai kya", "kya tum mera naam jante ho",
+        "main kaun hoon", "main kon hu", "mujhe kis naam se jante ho", "apna naam nahi mera naam batao",
+        "मेरा नाम क्या है", "मेरा नाम बताओ", "क्या तुम्हें मेरा नाम पता है", "मैं कौन हूँ",
+        "माझं नाव काय आहे", "माझे नाव सांगा",
+    ],
     "BOT_PERSONALITY": [
-        "what is your name", "tumhara naam kya hai", "kahan rehte ho", "where do you live",
-        "who made you", "kisne banaya tumhe", "are you human or ai", "tum ai ho ya insaan",
+        "what is your name", "whats your name", "what's your name", "who are you",
+        "tell me about yourself", "introduce yourself", "your introduction",
+        "who made you", "who created you", "who built you", "who developed you",
+        "which company made you", "what ai model are you", "which model are you",
+        "tumhara naam kya hai", "tera naam kya hai", "model ka naam kya hai",
+        "tum kaun ho", "aap kaun ho", "tum kon ho", "apna intro do", "apna introduction do",
+        "kisne banaya tumhe", "tumhe kisne banaya", "kis company ne banaya",
+        "are you human or ai", "tum ai ho ya insaan", "tum konse ai model ho",
+        "coderlala", "coderlala technologies", "kahan rehte ho", "where do you live",
         "kya khaya tumne", "khana khaya kya", "do you sleep", "shaadi hui kya",
-        "तुम्हारा नाम क्या है", "तुम्हें किसने बनाया", "क्या तुम AI हो",
+        "तुम्हारा नाम क्या है", "तुम्हें किसने बनाया", "क्या तुम AI हो", "आप कौन हैं", "तुम कौन हो",
+        "तुझं नाव काय आहे", "तुला कोणी बनवलं",
     ],
     "JOKE_SHAYARI": [
         "tell me a joke", "ek joke sunao", "koi joke batao", "make me laugh", "funny joke",
@@ -105,11 +122,11 @@ INTENT_SEEDS: dict[str, list[str]] = {
         "abhi nahi", "leave it", "never mind", "नहीं", "रहने दो",
     ],
     "CAPABILITIES": [
-        "what can you do", "who are you", "help", "help me", "guide me", "features",
-        "how to use", "how does this work", "what are your features", "tell me about yourself",
-        "kya kar sakte ho", "tum kaun ho", "aap kaun ho", "madad karo", "kaise use kare",
-        "isme kya kya hota hai", "kya help kar sakte ho", "kese chalega ye",
-        "तुम क्या कर सकते हो", "आप कौन हैं", "मदद करो", "कैसे इस्तेमाल करें",
+        "what can you do", "help", "help me", "guide me", "features",
+        "how to use", "how does this work", "what are your features", "how can you help me",
+        "kya kar sakte ho", "kya kya kar sakte ho", "madad karo", "kaise use kare",
+        "isme kya kya hota hai", "kya help kar sakte ho", "kese chalega ye", "ye kaise kaam karta hai",
+        "तुम क्या कर सकते हो", "मदद करो", "कैसे इस्तेमाल करें", "कैसे काम करता है",
     ],
     "THANKS": [
         "thanks", "thank you", "thank you so much", "thx", "ty", "tysm", "appreciated",
@@ -285,25 +302,25 @@ def build_training_dataset(seed: int = 42) -> tuple[list[str], list[str]]:
     texts: list[str] = []
     labels: list[str] = []
 
-    prefixes = ["", "please ", "pls ", "bhai ", "yaar ", "sir ", "hey ", "hello ", "sun "]
-    suffixes = ["", "?", "!", " please", " bhai", " yaar", " batao", " pls"]
+    prefixes = ["", "please ", "pls ", "bhai ", "yaar ", "sir ", "hey ", "hello ", "sun ", "acha ", "ek baat batao "]
+    suffixes = ["", "?", "!", " please", " bhai", " yaar", " batao", " pls", " ji", " na"]
 
     for intent, seeds in INTENT_SEEDS.items():
         for s in seeds:
             texts.append(s.lower().strip())
             labels.append(intent)
-            # Generate light natural variations so classifier generalizes across phrasing & typos
-            for _ in range(8):
+            # Generate richer natural variations so classifier generalizes sharply across phrasing & typos
+            for _ in range(12):
                 p = rng.choice(prefixes)
                 sf = rng.choice(suffixes)
-                if intent in {"GREETING", "THANKS", "GOODBYE"} and rng.random() < 0.6:
+                if intent in {"GREETING", "THANKS", "GOODBYE", "AGREE_CONTINUE", "DISAGREE_NO"} and rng.random() < 0.65:
                     p = ""
                 if intent == "TRAIN_SEARCH":
                     p = ""
                     sf = ""
                 variant = f"{p}{s}{sf}".strip().lower()
                 # Occasional light typo simulation on ASCII words
-                if rng.random() < 0.18 and variant.isascii() and len(variant) > 6:
+                if rng.random() < 0.20 and variant.isascii() and len(variant) > 6:
                     pos = rng.randint(2, len(variant) - 2)
                     if variant[pos].isalpha():
                         variant = variant[:pos] + variant[pos + 1 :]
