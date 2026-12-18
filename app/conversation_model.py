@@ -1331,6 +1331,33 @@ class RailConversationModel:
                     recommended_class = slot_res["recommendedClass"]
                     response_source = "booking_slot_filler"
 
+        elif intent == "FORM_EDIT_HELP":
+            if active_booking_context:
+                reply = (
+                    f"Zaroor{name_suffix}! Aap chat me seedha jo badalna hai wo likh dein — main booking form me turant update kar dunga:\n"
+                    "• **Passenger:** `name Achal Singh age 21 male lower` ya `passenger 1 ki age 25 krdo`\n"
+                    "• **Mobile / Boarding:** `mobile 9876543210` ya `boarding DLI`\n"
+                    "• **Food / Insurance:** `no food` ya `insurance off`\n"
+                    "• **Proceed:** Sab sahi hone par **`confirm`** likh dein!"
+                    if lang != "en"
+                    else f"Sure{name_suffix}! Just tell me what to update in the booking form:\n"
+                    "• **Passenger:** `name Achal Singh age 21 male lower` or `passenger 1 age 25`\n"
+                    "• **Mobile / Boarding:** `mobile 9876543210` or `boarding DLI`\n"
+                    "• **Proceed:** Type **`confirm`** whenever you're ready!"
+                )
+                quick_suggestions = ["Confirm", "Mobile 9876543210", "Berth Lower krdo"]
+            else:
+                reply = (
+                    f"Booking form abhi open nahi hai{name_suffix}! Pehle apni train select karke **`book`** likhein (ya kisi train card par **Book** click karein), fir aap chat se hi passenger name, age, gender, berth ya mobile number edit kar sakte hain."
+                    if lang != "en"
+                    else f"No booking form is open yet{name_suffix}! First search a route and type **`book`** (or click **Book** on a train card), then you can edit passenger details, berth, or mobile right from chat."
+                )
+                quick_suggestions = (
+                    ["Book", "Ye wala book krdo"]
+                    if has_previous_results
+                    else ["Delhi se Jodhpur kal 3A", "Delhi se Mumbai kal SL 3A"]
+                )
+
         elif intent == "RESULT_QA":
             result_qa_type = extract_result_qa_type(raw)
             if not has_previous_results:
