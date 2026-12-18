@@ -56,7 +56,7 @@ _GREETING_EXACT_RE = re.compile(
     re.IGNORECASE,
 )
 _ROUTE_PATTERN_RE = re.compile(
-    r"(?:\b(?!(?:me|mein|inme|unme|dono|sab|sabhi|kis|kahan|pehle|aaj|kal|parso|subah|raat|how|want|need|try|able|used|going|ready|best|good|safe|better)\b)[a-z\u0900-\u097F]{2,}\s+(?:to|se|from|->|→|ते|से)\s+(?!(?:kaunsi|konsi|kaunsa|konsa|kya|kaise|kitna|zyada|jyada|kam|pehle|baad|behtar|better|best|confirm|book|check|karna|karu|karun|lena|lu|milega|hota|hai|ho|me|mein)\b)[a-z\u0900-\u097F]{2,}\b|\b\d{10}\b|\b\d{5}\s*(?:chart|चार्ट)\b)",
+    r"(?:\b(?!(?:me|mein|inme|unme|dono|sab|sabhi|kis|kahan|pehle|aaj|kal|parso|subah|raat|how|want|need|try|able|used|going|ready|best|good|safe|better)\b)[a-z\u0900-\u097F]{2,}\s+(?:to|se|from|->|→|ते|से)\s+(?!(?:kaunsi|konsi|kaunsa|konsa|kya|kaise|kitna|zyada|jyada|kam|pehle|baad|behtar|better|best|confirm|book|check|karna|karu|karun|lena|lu|milega|hota|hai|ho|me|mein)\b)[a-z\u0900-\u097F]{2,}\b|\bfrom\s*[:=\-]\s*[a-z\u0900-\u097F]{2,}[\s\S]{0,120}\bto\s*[:=\-]\s*[a-z\u0900-\u097F]{2,}\b|\b\d{10}\b|\b\d{5}\s*(?:chart|चार्ट)\b)",
     re.IGNORECASE,
 )
 _ADVISORY_QUESTION_RE = re.compile(
@@ -668,9 +668,9 @@ class RailConversationModel:
         turn_count = len(turns)
         seed = f"{raw.lower()}|{name}|{turn_count}"
 
-        # 0. Active Inline Booking Form Handoff (Option-2 state-aware: confirm vs live edit vs undo vs normal chat!)
+        # 0. Active Inline Booking Form Handoff (Option-2 state-aware + Repeat Passengers + WhatsApp paste!)
         form_intent, form_action = extract_active_booking_form_action(
-            raw, active_booking_context, u_state
+            raw, active_booking_context, u_state, u_behavior
         )
         if form_intent and form_action:
             train_lbl = str((active_booking_context or {}).get("trainNumber") or "")
@@ -756,20 +756,53 @@ class RailConversationModel:
                     },
                 }
             if form_intent == "BOOKING_FORM_EDIT_HELP":
+                if form_action.get("type") == "NO_SAVED_PASSENGERS":
+                    no_saved_reply = (
+                        f"Abhi aapke account me koi saved/pichle booking passengers nahi mile{name_suffix}! "
+                        "Ek baar passengers fill karein (e.g. `Ramesh Kumar 62 M lower, Sunita Devi 58 F lower`), "
+                        "fir agli baar se **`repeat passengers`** ya **`Ramesh add karo`** bolte hi auto-fill ho jayega!"
+                        if lang != "en"
+                        else f"No saved/previous passengers found yet{name_suffix}! Once you enter passengers once, saying **`repeat passengers`** or **`add Ramesh`** will auto-fill them anytime!"
+                    )
+                    return {
+                        "handled": True,
+                        "intent": "BOOKING_FORM_EDIT_HELP",
+                        "confidence": 0.98,
+                        "language": lang,
+                        "reply": no_saved_reply,
+                        "quickSuggestions": ["name Achal Singh age 21 M lower", "Confirm"],
+                        "suggestedChoices": [],
+                        "bookingAction": None,
+                        "bookingFormAction": None,
+                        "resultQaType": None,
+                        "responseSource": "booking_handoff",
+                        "recommendedTrainNumber": None,
+                        "recommendedClass": None,
+                    }
                 snapshot = format_live_booking_snapshot(active_booking_context, lang)
                 snap_block = f"{snapshot}\n\n" if snapshot else ""
+                has_saved = bool(u_behavior.get("savedPassengers") or u_behavior.get("lastBookingPassengers"))
+                repeat_line = (
+                    "• **Repeat Clients:** `pichle booking wale passengers bhar do` ya `Ramesh add karo`\n"
+                    if has_saved and lang != "en"
+                    else "• **Repeat Clients:** `repeat passengers` or `add Ramesh`\n"
+                    if has_saved
+                    else ""
+                )
                 help_reply = (
                     f"{snap_block}Bataiye kya edit karna hai{name_suffix}? Seedha likhein:\n"
                     "• **Replace / Set:** `sirf Vivek Singh 25 M aur Achal Singh 21 M rakho`\n"
+                    f"{repeat_line}"
                     "• **Specific Row Edit:** `passenger 2 ka naam Rahul krdo` ya `Achal ka berth lower krdo`\n"
-                    "• **Remove / Dedup:** `passenger 3 hata do`, `2nd aur 3rd hata do`, `duplicate hatao`\n"
+                    "• **Remove / Dedup / Undo:** `passenger 3 hata do`, `duplicate hatao`, `undo`\n"
                     "• **Mobile / Boarding / Class:** `mobile 9876543210`, `boarding DLI`, `class 2A`, `no food`\n"
                     "Sab sahi ho to **`confirm`** likh dein!"
                     if lang != "en"
                     else f"{snap_block}Tell me what you'd like to update{name_suffix}:\n"
                     "• **Replace / Add:** `only Vivek Singh 25 M and Achal Singh 21 M`\n"
+                    f"{repeat_line}"
                     "• **Edit Row:** `passenger 2 name Rahul` or `Achal berth lower`\n"
-                    "• **Remove / Dedup:** `remove passenger 3`, `remove 2 and 3`, `remove duplicates`\n"
+                    "• **Remove / Dedup / Undo:** `remove passenger 3`, `remove duplicates`, `undo`\n"
                     "• **Fields:** `mobile 9876543210`, `boarding DLI`, `class 2A`, `no food`\n"
                     "Type **`confirm`** when ready!"
                 )
@@ -779,11 +812,11 @@ class RailConversationModel:
                     "confidence": 0.98,
                     "language": lang,
                     "reply": help_reply,
-                    "quickSuggestions": [
-                        "Duplicate hatao",
-                        "Passenger 3 hata do",
-                        "Confirm",
-                    ],
+                    "quickSuggestions": (
+                        ["Repeat passengers bharo", "Duplicate hatao", "Confirm"]
+                        if has_saved
+                        else ["Duplicate hatao", "Undo", "Confirm"]
+                    ),
                     "suggestedChoices": [],
                     "bookingAction": None,
                     "bookingFormAction": None,
@@ -1709,50 +1742,81 @@ class RailConversationModel:
             quick_suggestions = ["Delhi se Jodhpur kal 3A split 2 pnr", "Delhi se Mumbai kal 3A split"]
 
         else:
-            # OFF_TOPIC_UNKNOWN: Try Level 2 local CPU LLM (Qwen2.5-1.5B) if configured & free;
-            # otherwise show friendly Level 1 response + interactive selectable choices!
+            # 10% Complex Context Fallback: Try Local Qwen2.5-3B JSON Context Resolver FIRST
+            # when active booking form OR search results exist (Tatkal rush auto-bypasses cleanly!)
             intent = "OFF_TOPIC_UNKNOWN"
-            llm_reply = (
-                local_llm_client.generate_casual_reply(
+            llm_enabled = (
+                local_llm_client is not None
+                and getattr(local_llm_client, "enabled", False)
+            )
+            complex_res = (
+                local_llm_client.resolve_complex_context_json(
                     prompt=raw,
                     user_name=name,
                     language=lang,
                     recent_turns=turns,
+                    active_booking_context=active_booking_context,
+                    search_context=search_context,
+                    user_context=u_ctx,
                 )
-                if local_llm_client is not None and getattr(local_llm_client, "enabled", False)
+                if llm_enabled
+                and (active_booking_context or search_context)
+                and hasattr(local_llm_client, "resolve_complex_context_json")
                 else None
             )
-            if llm_reply:
-                reply = llm_reply
-                response_source = "local_llm"
-                quick_suggestions = [
-                    "Delhi se Jodhpur kal SL 3A",
-                    "Weekend trip suggest karo",
-                    "Ek railway joke sunao",
-                ]
+            if complex_res:
+                intent = str(complex_res.get("intent") or "LLM_CONTEXT_REPLY")
+                reply = str(complex_res.get("reply") or "Done!")
+                booking_form_action = complex_res.get("bookingFormAction")
+                booking_action = complex_res.get("bookingAction")
+                response_source = "local_llm_json"
+                quick_suggestions = (
+                    ["Confirm", "Undo", "Edit form"]
+                    if booking_form_action
+                    else ["Delhi se Jodhpur kal SL 3A", "Book"]
+                )
             else:
-                if lang == "hi":
-                    reply = (
-                        f"माफ़ कीजिए{name_suffix}, मैं आपका यह सवाल पूरी तरह समझ नहीं पाया 😊 "
-                        "मैं आपका **Indian Railways AI Assistant** हूँ — नीचे दिए गए विकल्पों में से चुनें कि आप क्या पूछना चाहते हैं:"
+                llm_reply = (
+                    local_llm_client.generate_casual_reply(
+                        prompt=raw,
+                        user_name=name,
+                        language=lang,
+                        recent_turns=turns,
                     )
-                elif lang == "en":
-                    reply = (
-                        f"Hmm{name_suffix}, I didn't quite catch that 😊 "
-                        "I'm your **Indian Railways AI Assistant** — pick one of these options or tell me what's on your mind:"
-                    )
+                    if llm_enabled
+                    else None
+                )
+                if llm_reply:
+                    reply = llm_reply
+                    response_source = "local_llm"
+                    quick_suggestions = [
+                        "Delhi se Jodhpur kal SL 3A",
+                        "Weekend trip suggest karo",
+                        "Ek railway joke sunao",
+                    ]
                 else:
-                    reply = (
-                        f"Sorry{name_suffix}, ye prompt mujhe clearly samajh nahi aaya 😊 "
-                        "Main aapka **Indian Railways AI Assistant** hoon — neeche diye gaye options me se choose karein ki aap kya puchna chahte hain:"
-                    )
-                suggested_choices = build_default_choices(lang)
-                quick_suggestions = [
-                    "Delhi se Jodhpur kal SL 3A",
-                    "Weekend trip suggest karo",
-                    "12952 chart",
-                    "Agent ke liye tatkal kab khulta hai?",
-                ]
+                    if lang == "hi":
+                        reply = (
+                            f"माफ़ कीजिए{name_suffix}, मैं आपका यह सवाल पूरी तरह समझ नहीं पाया 😊 "
+                            "मैं आपका **Indian Railways AI Assistant** हूँ — नीचे दिए गए विकल्पों में से चुनें कि आप क्या पूछना चाहते हैं:"
+                        )
+                    elif lang == "en":
+                        reply = (
+                            f"Hmm{name_suffix}, I didn't quite catch that 😊 "
+                            "I'm your **Indian Railways AI Assistant** — pick one of these options or tell me what's on your mind:"
+                        )
+                    else:
+                        reply = (
+                            f"Sorry{name_suffix}, ye prompt mujhe clearly samajh nahi aaya 😊 "
+                            "Main aapka **Indian Railways AI Assistant** hoon — neeche diye gaye options me se choose karein ki aap kya puchna chahte hain:"
+                        )
+                    suggested_choices = build_default_choices(lang)
+                    quick_suggestions = [
+                        "Delhi se Jodhpur kal SL 3A",
+                        "Weekend trip suggest karo",
+                        "12952 chart",
+                        "Agent ke liye tatkal kab khulta hai?",
+                    ]
 
         computed_state_updates: dict[str, Any] = {}
         if intent == "BOOK_CLARIFY_TRAIN":

@@ -162,12 +162,21 @@ def _normalize_gender(raw: str | None) -> str:
 
 
 def _parse_single_passenger_segment(segment: str) -> dict[str, Any] | None:
-    """Parse one passenger chunk in ANY natural human order."""
+    """Parse one passenger chunk in ANY natural human order (including WhatsApp bullets/dashes/parens)."""
     text = (segment or "").strip()
     if not text:
         return None
 
-    work = re.sub(r"(?:\+91[\s-]?|0)?\b[6-9]\d{9}\b", " ", text)
+    # Strip WhatsApp numbering/bullets ("1. ", "2) ", "• ", "- ", "* ") and unwrap parens "(Lower)"
+    text = re.sub(
+        r"^\s*(?:(?:pax|passenger|psgn|person|sr\.?\s*no\.?)\s*#?\s*\d{1,2}\s*[:.)\-]?\s*|\d{1,2}\s*[.)\-:]\s*|[•▪●◦\-\*\+👉➡️]+\s*)",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    ).strip()
+    work = re.sub(r"[()\[\]{}|/]", " ", text)
+    work = re.sub(r"\s+-\s+|\s*–\s*|\s*—\s*", " ", work)
+    work = re.sub(r"(?:\+91[\s-]?|0)?\b[6-9]\d{9}\b", " ", work)
     work = re.sub(r"\b\d{5}\b", " ", work)
 
     # 1. Extract Berth
@@ -500,16 +509,42 @@ def format_live_booking_snapshot(active_ctx: dict[str, Any] | None, lang: str = 
     return "\n".join(lines)
 
 
+def _lookup_saved_passenger(
+    name_query: str,
+    saved_passengers: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Match a short or full name against the user's MongoDB savedPassengers."""
+    q = (name_query or "").strip().lower()
+    if len(q) < 3 or not saved_passengers:
+        return None
+    # Exact full-name match first
+    for sp in saved_passengers:
+        sn = str(sp.get("name") or "").strip().lower()
+        if sn == q:
+            return sp
+    # First-name or prefix match next
+    for sp in saved_passengers:
+        sn = str(sp.get("name") or "").strip().lower()
+        if not sn:
+            continue
+        if sn.startswith(q) or sn.split()[0] == q:
+            return sp
+    return None
+
+
 def extract_active_booking_form_action(
     prompt: str,
     active_ctx: dict[str, Any] | None,
     session_state: dict[str, Any] | None = None,
+    user_behavior: dict[str, Any] | None = None,
 ) -> tuple[str | None, dict[str, Any] | None]:
     """Context-aware intent & slot extractor when an inline Expert Booking Form is active.
 
     Uses Option-2 dialogue sessionState (`focusedPassengerIndex`, `pendingSlot`,
-    `pendingPassengerIndex`) so follow-ups like "age 25", "male", or "undo" ALWAYS
-    land on the exact passenger row the user is talking about!
+    `pendingPassengerIndex`) AND persisted user_behavior (`savedPassengers`,
+    `lastBookingPassengers`, `lastCustomerMobile`) so follow-ups like "age 25",
+    "male", "undo", "pichle booking wale passengers bhar do", or "Ramesh add karo"
+    all resolve with human-grade accuracy!
     """
     if not active_ctx:
         return None, None
@@ -521,6 +556,13 @@ def extract_active_booking_form_action(
 
     live_pax = _get_live_passengers(active_ctx)
     state = session_state if isinstance(session_state, dict) else {}
+    behavior = user_behavior if isinstance(user_behavior, dict) else {}
+    saved_pax: list[dict[str, Any]] = [
+        p for p in (behavior.get("savedPassengers") or []) if isinstance(p, dict) and p.get("name")
+    ]
+    last_booking_pax: list[dict[str, Any]] = [
+        p for p in (behavior.get("lastBookingPassengers") or []) if isinstance(p, dict) and p.get("name")
+    ]
     focused_pax_idx: int | None = (
         int(state["focusedPassengerIndex"])
         if isinstance(state.get("focusedPassengerIndex"), (int, float))
@@ -577,6 +619,38 @@ def extract_active_booking_form_action(
         lower,
     ):
         return None, None
+
+    # 0.7. Repeat / Last Booking Passengers Auto-Fill
+    #      ("pichle booking wale passengers bhar do", "repeat passengers", "last passengers fill karo", "same passengers")
+    if re.search(
+        r"\b(repeat|pichle|pichli|purane|purani|previous|last|same)\s+(?:booking\s+)?(?:wale\s+|wali\s+)?(?:passengers?|pax|log|naam|details?)\b"
+        r"|\b(?:passengers?|pax)\s+(?:repeat|wahi|same|pichle\s+wale)\b",
+        lower,
+    ):
+        source_pax = last_booking_pax or saved_pax[:4]
+        if source_pax:
+            fill_pax = [
+                {
+                    "name": enforce_irctc_name_limit(str(p.get("name") or "")),
+                    "age": int(p["age"]) if isinstance(p.get("age"), (int, float)) else None,
+                    "gender": str(p.get("gender") or "").upper(),
+                    "berthPreference": str(p.get("berthPreference") or "").upper(),
+                }
+                for p in source_pax[:6]
+                if p.get("name")
+            ]
+            repeat_updates: dict[str, Any] = {}
+            cur_mob = re.sub(r"\D", "", str(active_ctx.get("mobile") or ""))
+            saved_mob = re.sub(r"\D", "", str(behavior.get("lastCustomerMobile") or ""))
+            if len(cur_mob) != 10 and len(saved_mob) == 10:
+                repeat_updates["mobile"] = saved_mob
+            return "BOOKING_FORM_EDIT", {
+                "type": "REPLACE_PASSENGERS",
+                "passengers": fill_pax,
+                "updates": repeat_updates,
+                "fromSavedRepeat": True,
+            }
+        return "BOOKING_FORM_EDIT_HELP", {"type": "NO_SAVED_PASSENGERS"}
 
     # 1. Explicit Form Confirmation -> CHECK LIVE FORM ISSUES FIRST!
     if re.fullmatch(
@@ -681,11 +755,22 @@ def extract_active_booking_form_action(
         re.search(r"\b(only|sirf|replace(?:\s+all|\s+passengers?)?|sirf\s+yahi|bas\s+yahi)\b", lower)
     )
     is_explicit_add = bool(
-        re.search(r"\b(add\s+(?:a\s+|new\s+|ek\s+)?(?:passenger|pax)|(?:passenger|pax)\s+add|ek\s+aur\s+(?:passenger|pax)|new\s+passenger)\b", lower)
+        re.search(r"\b(add\s+(?:a\s+|new\s+|ek\s+)?(?:passenger|pax)?|(?:passenger|pax)\s+add|ek\s+aur\s+(?:passenger|pax)|new\s+passenger|jodo|jod\s+do|add\s+(?:karo|kro|krdo|kardo)|(?:karo|kro|krdo|kardo)\s+add)\b", lower)
+    )
+    # Check if user explicitly mentions a saved repeat passenger by name (e.g. "Ramesh add karo", "Sunita bharo")
+    mentions_saved_pax = bool(
+        saved_pax
+        and re.search(r"\b(add|bharo|bhar|daalo|dalo|dal|fill|jodo|rakho|le\s+lo|lo)\b", lower)
+        and any(
+            re.search(rf"\b{re.escape(str(sp.get('name') or '').split()[0].lower())}\b", lower)
+            for sp in saved_pax
+            if len(str(sp.get("name") or "").split()[0]) >= 3
+        )
     )
     has_pax_signal = bool(
         is_explicit_add
         or is_explicit_replace
+        or mentions_saved_pax
         or target_idx is not None
         or re.search(r"\b(name|naam|nam|age|umar|umra|gender|berth|passenger|pax|male|female|lower|upper|middle|side\s*lower|side\s*upper)\b", lower)
         or re.search(r"\b[A-Za-z]{2,20}(?:\s+[A-Za-z]{2,20}){0,2}\s+\d{1,2}\b", work_for_pax)
@@ -734,6 +819,23 @@ def extract_active_booking_form_action(
                 for p in parsed_passengers:
                     if p["name"] and not p["berthPreference"]:
                         p["berthPreference"] = tail_berth
+
+        # Repeat Passenger Auto-Fill Enrichment:
+        # If user wrote "Ramesh add karo" or "Ramesh aur Sunita add karo" (name only, missing age/gender),
+        # auto-populate their saved full name, age, gender & berth from MongoDB savedPassengers!
+        if saved_pax:
+            for p in parsed_passengers:
+                if p["name"] and (p["age"] is None or not p["gender"]):
+                    sp = _lookup_saved_passenger(p["name"], saved_pax)
+                    if sp:
+                        if not re.search(r"\b(name|naam)\b", lower):
+                            p["name"] = enforce_irctc_name_limit(str(sp.get("name") or p["name"]))
+                        if p["age"] is None and isinstance(sp.get("age"), (int, float)):
+                            p["age"] = int(sp["age"])
+                        if not p["gender"] and sp.get("gender"):
+                            p["gender"] = str(sp["gender"]).upper()
+                        if not p["berthPreference"] and sp.get("berthPreference"):
+                            p["berthPreference"] = str(sp["berthPreference"]).upper()
 
     # 5. Build crisp, context-aware structured bookingFormAction!
     if parsed_passengers:

@@ -489,6 +489,149 @@ def extract_classes_from_prompt(prompt: str) -> list[str]:
     return list(dict.fromkeys(classes))
 
 
+def _enforce_irctc_name_cap(name: str, max_len: int = 16) -> str:
+    clean = re.sub(r"\s+", " ", (name or "").strip())
+    if len(clean) <= max_len:
+        return clean
+    parts = clean.split()
+    kept: list[str] = []
+    for w in parts:
+        cand = " ".join(kept + [w])
+        if len(cand) <= max_len:
+            kept.append(w)
+        else:
+            break
+    return " ".join(kept) if kept and len(" ".join(kept)) >= 3 else clean[:max_len].strip()
+
+
+_WA_BULLET_PREFIX_RE = re.compile(
+    r"^\s*(?:(?:pax|passenger|psgn|person|sr\.?\s*no\.?)\s*#?\s*\d{1,2}\s*[:.)\-]?\s*|\d{1,2}\s*[.)\-:]\s*|[•▪●◦\-\*\+👉➡️]+\s*)",
+    re.IGNORECASE,
+)
+_WA_HEADER_FROM_RE = re.compile(r"^\s*(?:from|origin|source|boarding|stn\s*from)\s*[:=\-]\s*(.+)$", re.IGNORECASE)
+_WA_HEADER_TO_RE = re.compile(r"^\s*(?:to|dest(?:ination)?|upto|stn\s*to)\s*[:=\-]\s*(.+)$", re.IGNORECASE)
+_WA_HEADER_DATE_RE = re.compile(r"^\s*(?:date|doj|journey\s*date|travel\s*date|on)\s*[:=\-]\s*(.+)$", re.IGNORECASE)
+_WA_HEADER_CLASS_RE = re.compile(r"^\s*(?:class|coach|tier)\s*[:=\-]\s*(.+)$", re.IGNORECASE)
+_WA_HEADER_QUOTA_RE = re.compile(r"^\s*(?:quota)\s*[:=\-]\s*(.+)$", re.IGNORECASE)
+_WA_HEADER_TRAIN_RE = re.compile(r"^\s*(?:train(?:\s*no\.?|\s*number|\s*name)?)\s*[:=\-]\s*(.+)$", re.IGNORECASE)
+_WA_CONTACT_ONLY_RE = re.compile(
+    r"^\s*(?:(?:customer\s*)?(?:mob(?:ile)?|phone|contact|ph|whatsapp|wa|call|email|mail|id)\s*(?:no\.?|number)?\s*[:=\-]?\s*)*(?:\+91[\s\-]?|0)?[6-9]\d{9}\s*$"
+    r"|^\s*(?:email|mail)\s*[:=\-]?\s*[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\s*$",
+    re.IGNORECASE,
+)
+_WA_ROUTE_HINT_RE = re.compile(
+    r"\b(?:to|se|from|->|→|ते|से)\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|kal|parso|today|tomorrow|aaj|tatkal|split|confirmed|available|train|express|rajdhani|shatabdi|duronto)\b",
+    re.IGNORECASE,
+)
+_WA_BERTH_IN_LINE_RE = re.compile(
+    r"\b(side\s*lower|side\s*upper|lower\s*berth|upper\s*berth|middle\s*berth|window\s*seat|"
+    r"lower|upper|middle|window|lb|mb|ub|su|ws|niche|neeche|upar|oopar)\b"
+    r"|(?<=[\s,/(\-])(sl)(?=$|[\s,/)\-])",
+    re.IGNORECASE,
+)
+_WA_GENDER_IN_LINE_RE = re.compile(
+    r"\b(?:gender|sex)?\s*[:=\-]?\s*(male|female|transgender|ladka|ladki)\b"
+    r"|(?<=[\s,/(\-\d])(m|f|t)(?=$|[\s,/)\-])",
+    re.IGNORECASE,
+)
+_WA_AGE_IN_LINE_RE = re.compile(
+    r"\b(?:age|umar|umra)\s*[:=\-]?\s*(\d{1,2})\b"
+    r"|\b(\d{1,2})\s*(?:yrs?|years?|saal|sal|y/o|yo)\b"
+    r"|(?<=[\s,/(\-])(\d{1,2})(?=$|[\s,/)\-])",
+    re.IGNORECASE,
+)
+
+
+def _parse_whatsapp_passenger_line(line: str) -> dict[str, Any] | None:
+    """Parse one messy WhatsApp passenger line such as:
+    - '1. Ramesh Kumar - 62 M (Lower)'
+    - '2) Sunita Devi / 58 / F / LB'
+    - '• Name: Rajesh Verma, Age: 45 yrs, Gender: Male, Berth: Side Lower'
+    - 'Mr. Achal Singh 21 M'
+    """
+    raw = (line or "").strip()
+    if not raw or len(raw) < 4:
+        return None
+    # Skip route / date / train header lines unless explicitly prefixed with passenger bullet "1." / "Pax 1:"
+    has_pax_bullet = bool(_WA_BULLET_PREFIX_RE.match(raw))
+    if not has_pax_bullet and _WA_ROUTE_HINT_RE.search(raw) and not re.search(
+        r"\b(?:name|naam|age|umar|gender|male|female)\b", raw, re.IGNORECASE
+    ):
+        return None
+
+    work = _WA_BULLET_PREFIX_RE.sub("", raw).strip()
+    # Strip any inline mobile / email / 5-digit train no
+    work = _EMAIL_RE.sub(" ", work)
+    work = _MOBILE_RE.sub(" ", work)
+    work = re.sub(r"\b\d{5}\b", " ", work)
+    # Unwrap parentheses/brackets and normalize dashes/slashes/pipes to spaces
+    work = re.sub(r"[()\[\]{}|/]", " ", work)
+    work = re.sub(r"\s+-\s+|\s*–\s*|\s*—\s*", " ", work)
+
+    # 1. Extract Berth
+    berth = ""
+    bm = _WA_BERTH_IN_LINE_RE.search(work)
+    if bm:
+        b_tok = normalize_text(bm.group(1) or bm.group(2) or "")
+        berth = _BERTH_MAP.get(b_tok, "")
+        work = work[: bm.start()] + " " + work[bm.end() :]
+
+    # 2. Extract Gender
+    gender = ""
+    gm = _WA_GENDER_IN_LINE_RE.search(work)
+    if gm:
+        g_tok = (gm.group(1) or gm.group(2) or "").strip().lower()
+        gender = (
+            "F"
+            if g_tok in {"f", "female", "ladki"}
+            else "M"
+            if g_tok in {"m", "male", "ladka"}
+            else "T"
+            if g_tok in {"t", "transgender"}
+            else ""
+        )
+        work = work[: gm.start()] + " " + work[gm.end() :]
+
+    # 3. Extract Age
+    age: int | None = None
+    am = _WA_AGE_IN_LINE_RE.search(work)
+    if am:
+        a_tok = am.group(1) or am.group(2) or am.group(3)
+        if a_tok and a_tok.isdigit():
+            val = int(a_tok)
+            if 1 <= val <= 120:
+                age = val
+                work = work[: am.start()] + " " + work[am.end() :]
+
+    # Require age AND (gender OR berth OR explicit bullet) so we never misparse a date/header as a passenger
+    if age is None or (not gender and not berth and not has_pax_bullet):
+        return None
+
+    # 4. Clean remaining alphabetic tokens into IRCTC-safe passenger name
+    work = re.sub(
+        r"\b(?:full\s*)?(?:name|naam|nam|age|umar|umra|gender|sex|berth|seat|pref(?:erence)?|choice|yrs?|years?|saal|sal|mr|mrs|ms|miss|shri|smt|dr|md|pax|passenger)\b[:=\-]?",
+        " ",
+        work,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r"[^A-Za-z\s]", " ", work)
+    words = [w for w in cleaned.split() if w]
+    while words and (words[0].lower() in _NAME_PREFIX_STRIP or words[0].lower() in _STOP_WORDS):
+        words.pop(0)
+    while words and (words[-1].lower() in _NAME_SUFFIX_STRIP or words[-1].lower() in _NAME_PREFIX_STRIP):
+        words.pop()
+    if not words or len("".join(words)) < 2 or all(w.lower() in _STOP_WORDS for w in words):
+        return None
+
+    clean_name = _enforce_irctc_name_cap(" ".join(w.capitalize() for w in words[:3]))
+    return {
+        "name": clean_name,
+        "age": age,
+        "gender": gender or "",
+        "berthPreference": berth,
+    }
+
+
 def extract_passengers_and_contact(
     prompt: str,
 ) -> tuple[list[dict[str, Any]], str | None, str | None, str]:
@@ -498,8 +641,81 @@ def extract_passengers_and_contact(
     mobile = mobile_m.group(1) if mobile_m else None
 
     passengers: list[dict[str, Any]] = []
+
+    # 1. Multi-line WhatsApp Forward Parser (handles numbered lists, dashes, parentheses, From:/To:/DOJ:/Mob:)
+    if "\n" in prompt:
+        non_pax_lines: list[str] = []
+        hdr_from: str | None = None
+        hdr_to: str | None = None
+        hdr_extras: list[str] = []
+
+        for raw_line in prompt.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            if _WA_CONTACT_ONLY_RE.match(line):
+                continue
+            # Check explicit WhatsApp structured headers (From:, To:, Date:/DOJ:, Class:, Quota:, Train:)
+            m_from = _WA_HEADER_FROM_RE.match(line)
+            if m_from:
+                hdr_from = m_from.group(1).strip()
+                continue
+            m_to = _WA_HEADER_TO_RE.match(line)
+            if m_to:
+                hdr_to = m_to.group(1).strip()
+                continue
+            m_date = _WA_HEADER_DATE_RE.match(line)
+            if m_date:
+                hdr_extras.append(m_date.group(1).strip())
+                continue
+            m_cls = _WA_HEADER_CLASS_RE.match(line)
+            if m_cls:
+                hdr_extras.append(m_cls.group(1).strip())
+                continue
+            m_q = _WA_HEADER_QUOTA_RE.match(line)
+            if m_q:
+                hdr_extras.append(m_q.group(1).strip())
+                continue
+            m_tr = _WA_HEADER_TRAIN_RE.match(line)
+            if m_tr:
+                hdr_extras.append(m_tr.group(1).strip())
+                continue
+
+            # Try parsing line as a passenger row
+            if len(passengers) < 6:
+                wa_pax = _parse_whatsapp_passenger_line(line)
+                if wa_pax:
+                    passengers.append(wa_pax)
+                    continue
+
+            # Strip trailing inline mobile label from route line if present
+            cleaned_line = re.sub(
+                r"(?:mob(?:ile)?|phone|contact|ph|whatsapp)\s*(?:no\.?|number)?\s*[:=\-]?\s*(?:\+91[\s\-]?|0)?[6-9]\d{9}",
+                " ",
+                line,
+                flags=re.IGNORECASE,
+            ).strip()
+            if cleaned_line:
+                non_pax_lines.append(cleaned_line)
+
+        if hdr_from and hdr_to:
+            rebuilt = [f"{hdr_from} to {hdr_to}"] + hdr_extras + non_pax_lines
+            prompt_without_pax = " ".join(rebuilt).strip()
+        elif hdr_extras or passengers:
+            prompt_without_pax = " ".join(non_pax_lines + hdr_extras).strip()
+        else:
+            prompt_without_pax = " ".join(non_pax_lines).strip()
+
+        if passengers:
+            return passengers[:6], mobile, email, prompt_without_pax
+        # Fall through to single-line regex on the normalized text if multi-line had inline passengers
+        work_prompt = prompt_without_pax or prompt
+    else:
+        work_prompt = prompt
+
+    # 2. Single-line Passenger Regex Extractor
     matched_spans: list[tuple[int, int]] = []
-    for m in _PASSENGER_RE.finditer(prompt):
+    for m in _PASSENGER_RE.finditer(work_prompt):
         orig_name = m.group(1)
         words = orig_name.strip().split()
         while words and (words[0].lower() in _NAME_PREFIX_STRIP or words[0].lower() in _STOP_WORDS):
@@ -508,7 +724,7 @@ def extract_passengers_and_contact(
             words.pop()
         if not words:
             continue
-        raw_name = " ".join(w.capitalize() for w in words)
+        raw_name = _enforce_irctc_name_cap(" ".join(w.capitalize() for w in words))
         if all(w.lower() in _STOP_WORDS for w in words):
             continue
         age = int(m.group(2))
@@ -520,7 +736,7 @@ def extract_passengers_and_contact(
         berth = _BERTH_MAP.get(b_raw, "")
         passengers.append(
             {
-                "name": raw_name[:60],
+                "name": raw_name,
                 "age": age,
                 "gender": gender,
                 "berthPreference": berth,
@@ -538,13 +754,13 @@ def extract_passengers_and_contact(
         pieces: list[str] = []
         cursor = 0
         for s_idx, e_idx in matched_spans:
-            pieces.append(prompt[cursor:s_idx])
+            pieces.append(work_prompt[cursor:s_idx])
             pieces.append(" ")
             cursor = e_idx
-        pieces.append(prompt[cursor:])
+        pieces.append(work_prompt[cursor:])
         prompt_without_pax = "".join(pieces)
     else:
-        prompt_without_pax = prompt
+        prompt_without_pax = work_prompt
 
     return passengers, mobile, email, prompt_without_pax
 

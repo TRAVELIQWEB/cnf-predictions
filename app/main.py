@@ -20,6 +20,7 @@ from app.config import (
     CONVERSATION_MODEL_PATH,
     LOCAL_LLM_MAX_CONCURRENCY,
     LOCAL_LLM_MODEL,
+    LOCAL_LLM_TATKAL_BYPASS,
     LOCAL_LLM_TIMEOUT_SECONDS,
     LOCAL_LLM_URL,
     MODEL_PATH,
@@ -103,6 +104,7 @@ def create_app(
         model=LOCAL_LLM_MODEL,
         timeout_seconds=LOCAL_LLM_TIMEOUT_SECONDS,
         max_concurrency=LOCAL_LLM_MAX_CONCURRENCY,
+        tatkal_bypass=LOCAL_LLM_TATKAL_BYPASS,
     )
 
     async def require_api_key(
