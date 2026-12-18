@@ -97,7 +97,11 @@ def _ist_greeting_phrase(lang: str) -> str:
 def _clean_user_name(user_name: str | None) -> str:
     if not user_name:
         return ""
-    cleaned = re.sub(r"[^A-Za-z\u0900-\u097F\s]", " ", str(user_name)).strip()
+    raw = str(user_name).strip()
+    # Reject agent/login IDs like "HR7042TR" so we never address user as "Hr"
+    if not raw or re.search(r"\d", raw):
+        return ""
+    cleaned = re.sub(r"[^A-Za-z\u0900-\u097F\s]", " ", raw).strip()
     if not cleaned:
         return ""
     first = cleaned.split()[0]
