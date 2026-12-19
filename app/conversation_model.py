@@ -725,7 +725,7 @@ class RailConversationModel:
                     "confidence": 0.99,
                     "language": lang,
                     "reply": confirm_reply,
-                    "quickSuggestions": [],
+                    "quickSuggestions": ["Edit form", "New route search"],
                     "suggestedChoices": [],
                     "bookingAction": None,
                     "bookingFormAction": form_action,
@@ -1151,7 +1151,7 @@ class RailConversationModel:
                     "confidence": conf,
                     "language": lang,
                     "reply": "",
-                    "quickSuggestions": [],
+                    "quickSuggestions": ["Edit form", "New route search"],
                     "suggestedChoices": [],
                     "bookingAction": None,
                     "bookingFormAction": None,
@@ -1476,7 +1476,16 @@ class RailConversationModel:
             quick_suggestions = ["Delhi se Jodhpur kal 3A", "Weekend trip suggest karo"]
 
         elif intent == "AGREE_CONTINUE":
-            if has_previous_results and last_rec_train:
+            explicit_booking_offer = bool(
+                last_rec_train
+                and last_asst_intent.startswith("ADVISORY_")
+                and re.search(
+                    r"(?:kaho\s+to|book\s+kar|booking\s+form|open\s+kar\s+du|should\s+i\s+book|would\s+you\s+like\s+to\s+book)",
+                    last_asst_text,
+                    re.IGNORECASE,
+                )
+            )
+            if has_previous_results and explicit_booking_offer:
                 booking_action = {
                     "action": "OPEN_BOOKING_MODAL",
                     "trainNumber": last_rec_train,
@@ -1488,6 +1497,7 @@ class RailConversationModel:
                     if lang != "en"
                     else f"Done{name_suffix}! Opening the booking form for **{last_rec_train}{f' ({last_rec_class})' if last_rec_class else ''}** — verify details and type **`confirm`**!"
                 )
+                quick_suggestions = ["Edit form", "Repeat passengers bharo", "Confirm"]
             elif last_asst_intent == "JOKE_SHAYARI":
                 reply = _pick_non_repeating_variant(
                     seed + "more",
@@ -1505,25 +1515,37 @@ class RailConversationModel:
                     else f"Awesome{name_suffix}! Tell me your **From → To** and **date** (e.g. `Delhi to Jaipur tomorrow 3A`) and I'll check live seats right away!"
                 )
                 quick_suggestions = ["Delhi se Jaipur kal 3A", "Delhi se Jodhpur kal SL 3A", "Mumbai se Goa parso 3A"]
-            elif "confirm" in last_asst_text or has_previous_results:
+            elif has_previous_results:
+                route_txt = f" (**{previous_route_label}**)" if previous_route_label else ""
                 reply = (
-                    f"Done{name_suffix}! Agar upar wali train book karni hai to seedha likhein **`ye wala book krdo`**, ya naya route batayein."
+                    f"Theek hai{name_suffix}! 👍 Aap{route_txt} me koi train book karna chahein to **`book`** likhein, ya neeche diye next options choose karein."
                     if lang != "en"
-                    else f"Got it{name_suffix}! Say **`book this one`** to open booking for the top train, or share a new route."
+                    else f"Got it{name_suffix}! 👍 Type **`book`** whenever you want to book on{route_txt}, or pick a quick next action below."
                 )
-                quick_suggestions = ["Ye wala book krdo", "Agla din check karo"]
+                quick_suggestions = [
+                    "Book",
+                    "Split option check kro",
+                    "Agla din check karo",
+                    "Sabse fast train kaunsi hai?",
+                ]
             else:
                 reply = (
                     f"Badhiya{name_suffix}! 👍 Bataiye kya search karein ya kis baare me baat karni hai?"
                     if lang != "en"
                     else f"Sounds good{name_suffix}! 👍 What would you like to search or chat about?"
                 )
+                quick_suggestions = ["Delhi se Jaipur kal 3A", "Delhi se Mumbai kal SL 3A", "Kya-kya kar sakte ho?"]
 
         elif intent == "DISAGREE_NO":
             reply = (
                 f"Koi baat nahi{name_suffix}! 😊 Jab bhi zaroorat ho — train search, PNR ya bas thodi baat — main yahin hoon."
                 if lang != "en"
                 else f"No problem at all{name_suffix}! 😊 I'm right here whenever you need me."
+            )
+            quick_suggestions = (
+                ["Agla din check karo", "Split option check kro", "New route search"]
+                if has_previous_results
+                else ["Delhi se Jaipur kal 3A", "Weekend trip suggest karo"]
             )
 
         elif intent == "CAPABILITIES":
