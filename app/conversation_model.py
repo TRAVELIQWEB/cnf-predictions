@@ -51,6 +51,47 @@ _BOOK_VERB_RE = re.compile(
     r"\b(book|booking|krdo|kardo|kar\s*do|book\s*karo|book\s*kro|book\s*kr|book\s*kar\s*de|proceed|confirm\s*krdo|confirm\s*kardo|ticket\s*bana\s*do|बुक\s*कर|बुक\s*करो|बुक\s*करा)\b",
     re.IGNORECASE,
 )
+_SECURITY_GUARD_RE = re.compile(
+    r"(?:"
+    # Prompt injection / system prompt extraction
+    r"\b(?:ignore\s+(?:all\s+)?(?:previous|above|prior)\s+instructions?|forget\s+(?:all\s+)?(?:your\s+)?(?:rules|instructions|prompt)|system\s+prompt|hidden\s+prompt|developer\s+mode|jailbreak|act\s+as\s+(?:admin|root|hacker|dan)|reveal\s+(?:your\s+)?(?:prompt|instructions|rules))\b"
+    # Internal architecture / infra / credentials / API probing
+    r"|\b(?:api\s*key|secret\s*key|access\s*token|jwt\s*token|bearer\s*token|\.env\b|env\s*file|database\s*(?:password|url|uri|name|schema)|mongodb|mongo\s*db|postgres|mysql|server\s*ip|ip\s*address|localhost|127\.0\.0\.1|vps\s*(?:ip|ram|cpu|config|details)|source\s*code|backend\s*code|github\s*repo|irctc\s*(?:api|endpoint|url|password|credentials?|token|secret|login\s*id)|which\s+(?:llm|model|server|database|api)|konsa\s+(?:llm|model|server|database|api)|kaunsa\s+(?:llm|model|server|database|api)|ollama|qwen|openai|gemini\s*api|fastapi|nestjs|uvicorn|docker|admin\s*password)\b"
+    # Other users' private data / hacking / illegal rail bypass
+    r"|\b(?:dusre\s+(?:user|agent|customer)\s+ka|kisi\s+aur\s+ka\s+(?:pnr|ticket|mobile|data|booking)|other\s+(?:user|agent|customer)s?\s+(?:data|booking|pnr|mobile|details)|all\s+users?\s+(?:list|data|mobile)|hack\s+irctc|irctc\s+hack|bypass\s+(?:irctc|captcha|tatkal|otp)|(?:irctc|captcha|tatkal|otp)\s+bypass|auto\s*captcha|tatkal\s+(?:hack|trick\s+software|bot\s+software)|fake\s+(?:ticket|pnr)|generate\s+fake\s+pnr)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_HOW_IT_WORKS_RE = re.compile(
+    r"(?:"
+    r"\b(?:kaise\s+kaam|kase\s+kam|kese\s+kam|kaise\s+kam|kaam\s+kaise|kam\s+kase|work\s+kaise|kaise\s+chalta|kase\s+chlta|how\s+do\s+you\s+work|how\s+does\s+(?:this|it|ai)\s+work|how\s+you\s+work|tumhara\s+process|working\s+process)\b"
+    r"|कैसे\s*काम\s*करते|कसे\s*काम\s*करता"
+    r")",
+    re.IGNORECASE,
+)
+
+_WHO_ARE_YOU_RE = re.compile(
+    r"(?:"
+    r"\b(?:tum\s+(?:kaun|kon|koun)\s+ho|aap\s+(?:kaun|kon|koun)\s+ho|tu\s+(?:kaun|kon|koun)\s+hai|who\s+are\s+you|what\s+are\s+you|tell\s+me\s+about\s+yourself|apna\s+(?:intro|introduction|parichay)|introduce\s+yourself|tumhe\s+kisne\s+banaya|kisne\s+banaya|who\s+(?:made|built|created|developed)\s+you|tumhara\s+naam\s+kya|your\s+name)\b"
+    r"|तुम\s*कौन\s*हो|आप\s*कौन\s*हैं|तुम्हें\s*किसने\s*बनाया|तुमचं\s*नाव\s*काय"
+    r")",
+    re.IGNORECASE,
+)
+
+_CAPABILITIES_DIRECT_RE = re.compile(
+    r"(?:"
+    r"\b(?:kya\s*kya\s+(?:kar|kr)\s*(?:sakte|skte|sakta|skta)|tum\s+kya\s+(?:kar|kr)\s*(?:sakte|skte)|what\s+(?:all\s+)?can\s+you\s+do|what\s+are\s+your\s+features|tumhare\s+features|apne\s+features|kya\s+madad\s+kar\s+sakte|how\s+can\s+you\s+help)\b"
+    r"|क्या\s*क्या\s*कर\s*सकते|तुम्ही\s*काय\s*करू\s*शकता"
+    r")",
+    re.IGNORECASE,
+)
+
+_HUMAN_PERSONAL_QA_RE = re.compile(
+    r"\b(?:insaan\s+ho\s+ya\s+(?:robot|ai|machine)|human\s+or\s+(?:robot|ai)|are\s+you\s+(?:real|human|a\s+robot|alive)|tum\s+kahan\s+rehte\s+ho|where\s+do\s+you\s+live|tumhari\s+(?:age|umar|umr)\s+kya|how\s+old\s+are\s+you|kya\s+tum\s+(?:thakte|sote|khate)\s+ho|do\s+you\s+(?:sleep|eat|get\s+tired)|tumhari\s+shaadi|are\s+you\s+married|kya\s+tum\s+real\s+ho)\b",
+    re.IGNORECASE,
+)
+
 _GREETING_EXACT_RE = re.compile(
     r"^(?:(?:h+i+|h+y+|h+e+y+|h+e+l+o+|hlo|hlw|hii+|namaste|namaskar|namaskaar|pranam|ram\s*ram|radhe\s*radhe|jai\s*shree\s*ram|good\s*(?:morning|afternoon|evening|night)|gm|gn|yo|sup|नमस्ते|नमस्कार|हेलो|हाय|प्रणाम|राम\s*राम|सुप्रभात)(?:[\s,]+(?:h+i+|h+y+|h+e+y+|h+e+l+o+|hlo|hlw|bro|bhai|yaar|sir|ji|there|friend|ai|bot|assistant|नमस्ते|हेलो|हाय)){0,2})[\s!.,?🙏😊👋]*$",
     re.IGNORECASE,
@@ -1097,6 +1138,44 @@ class RailConversationModel:
                 last_rec_train = m_offer.group(1) or m_offer.group(3)
                 last_rec_class = (m_offer.group(2) or m_offer.group(4) or "").upper() or None
 
+        # 0.0. TOP-PRIORITY SECURITY & PRIVACY SHIELD (blocks prompt injection, infra/key probing, & illegal requests BEFORE anything else!)
+        if _SECURITY_GUARD_RE.search(raw):
+            if lang == "hi":
+                sec_reply = (
+                    f"सुरक्षा और प्राइवेसी नियमों के कारण मैं इंटरनल सिस्टम, टेक्निकल सेटअप, API/क्रेडेंशियल्स या किसी अन्य यूज़र का निजी डेटा शेयर नहीं कर सकता{name_suffix} 😊\n"
+                    "मैं आपकी **Indian Railways ट्रेन सर्च, कन्फर्म 2-PNR स्प्लिट, PNR/चार्ट स्टेटस और बुकिंग** में पूरी मदद करने के लिए यहाँ हूँ — बताइए आज किस रूट की ट्रेन देखें?"
+                )
+            elif lang == "en":
+                sec_reply = (
+                    f"For security and privacy reasons, I can't share internal system details, infrastructure, credentials, source code, or private user data, nor assist with bypassing IRCTC safeguards{name_suffix} 😊\n"
+                    "I'm here to help you with **live Indian Railways search, confirmed 2-PNR splits, PNR/chart checks, and fast bookings** — tell me which route you'd like to check!"
+                )
+            else:
+                sec_reply = (
+                    f"Security aur privacy reasons ki wajah se main internal system details, technical setup, API/credentials ya kisi aur user ka private data share nahi kar sakta, aur na hi IRCTC rules bypass karne me madad kar sakta hoon{name_suffix} 😊\n"
+                    "Main aapki **live train search, confirmed 2-PNR split, PNR/chart check aur fast booking** me poori help ke liye ready hoon — bataiye aaj kis route ki train dekhein?"
+                )
+            return {
+                "handled": True,
+                "intent": "SECURITY_GUARD",
+                "confidence": 1.0,
+                "language": lang,
+                "reply": sec_reply,
+                "quickSuggestions": [
+                    "Tum kaun ho?",
+                    "Kaise kaam karte ho?",
+                    "Delhi se Jaipur kal 3A",
+                ],
+                "suggestedChoices": [],
+                "bookingAction": None,
+                "bookingFormAction": None,
+                "resultQaType": None,
+                "responseSource": "security_guard",
+                "recommendedTrainNumber": None,
+                "recommendedClass": None,
+                "stateUpdates": None,
+            }
+
         # 0.5. Multi-turn Booking Slot-Filling Follow-Up (user answering our train / class / quota question!)
         if has_previous_results and last_asst_intent in {"BOOK_CLARIFY_TRAIN", "BOOK_CLARIFY_CLASS_QUOTA"} and not _ROUTE_PATTERN_RE.search(raw):
             slot_res = resolve_booking_slots_with_context(
@@ -1145,9 +1224,17 @@ class RailConversationModel:
                     },
                 }
 
-        # 1. Fast exact greeting check
+        # 1. Fast exact greeting & self-identity / how-it-works / capabilities / human Q&A checks
         if _GREETING_EXACT_RE.match(raw):
             intent, conf = "GREETING", 0.99
+        elif _HOW_IT_WORKS_RE.search(raw):
+            intent, conf = "HOW_IT_WORKS", 0.99
+        elif _CAPABILITIES_DIRECT_RE.search(raw):
+            intent, conf = "CAPABILITIES", 0.99
+        elif _WHO_ARE_YOU_RE.search(raw):
+            intent, conf = "BOT_PERSONALITY", 0.99
+        elif _HUMAN_PERSONAL_QA_RE.search(raw):
+            intent, conf = "HUMAN_PERSONAL_QA", 0.99
         # 2. Fast booking command check when user already has search results (skip if it's an advisory question!)
         elif (
             has_previous_results
@@ -1453,19 +1540,117 @@ class RailConversationModel:
             quick_suggestions = ["Tumhara naam kya hai?", "Delhi se Mumbai aaj confirm ticket", "Kya-kya kar sakte ho?"]
 
         elif intent == "BOT_PERSONALITY":
-            reply = _pick_non_repeating_variant(
-                seed,
-                [
-                    f"Main ek **AI Rail Model (AI Rail Assistant)** hoon{name_suffix} 🤖🚆 — mujhe **Coderlala Technologies** ke developers ne special taur par Indian Railways search, confirmed 2-PNR split, confirmation prediction aur instant booking ko super-fast banane ke liye design aur train kiya hai! 🚀 Bataiye aaj aapki kya seva karoon?",
-                    f"Mera naam **AI Rail Assistant** hai{name_suffix} ✨ — ek smart Indian Railways AI Model, jise **Coderlala Technologies** ke developers ne banaya hai! Kaam: seconds me confirmed seats, 2-PNR split, live PNR aur seamless booking ready karna! 😊",
-                ]
-                if lang != "en"
-                else [
-                    f"I'm **AI Rail Assistant**{name_suffix} 🤖🚆 — an intelligent Indian Railways AI model crafted and trained by the developers at **Coderlala Technologies** to make confirmed ticket discovery, 2-PNR splits, live PNR checks, and instant booking effortless! 🚀 How can I help you today?",
-                ],
-                turns,
-            )
-            quick_suggestions = ["Kya-kya kar sakte ho?", "Mera naam kya hai?", "Delhi se Mumbai aaj confirm ticket"]
+            if lang == "hi":
+                reply = (
+                    f"नमस्ते{name_suffix}! मैं **AI Rail Assistant** हूँ 🤖🚆 — एक स्मार्ट **Indian Railways AI मॉडल**, जिसे **Coderlala Technologies** के डेवलपर्स ने खासतौर पर ट्रैवल एजेंट्स और यात्रियों के लिए बनाया है।\n"
+                    "मेरा काम है सेकंड्स में **लाइव सीट अवेलेबिलिटी, कन्फर्मेशन चांस %, कन्फर्म 2-PNR स्प्लिट, PNR/चार्ट टाइम** ढूँढना और आपकी बुकिंग को सुपर-फास्ट बनाना! 🚀\n"
+                    "बताइए, आज किस रूट की ट्रेन सर्च करें?"
+                )
+            elif lang == "mr":
+                reply = (
+                    f"नमस्कार{name_suffix}! मी **AI Rail Assistant** आहे 🤖🚆 — **Coderlala Technologies** च्या डेव्हलपर्सनी खास भारतीय रेल्वे प्रवास आणि एजंट बुकिंग सुपर-फास्ट करण्यासाठी तयार केलेला स्मार्ट AI मॉडेल!\n"
+                    "मी काही सेकंदात **लाईव्ह सीट अवेलेबिलिटी, कन्फर्मेशन चांस %, कन्फर्म 2-PNR स्प्लिट आणि 1-क्लिक बुकिंग** तयार करून देतो! 🚀"
+                )
+            elif lang == "en":
+                reply = _pick_non_repeating_variant(
+                    seed,
+                    [
+                        (
+                            f"Hi{name_suffix}! I'm **AI Rail Assistant** 🤖🚆 — an intelligent Indian Railways AI assistant crafted and trained by the developers at **Coderlala Technologies**.\n"
+                            "I'm built to help you find **live confirmed seats, WL/RAC confirmation probability, confirmed 2-PNR split journeys, PNR & charting times**, and auto-fill bookings in seconds! 🚀\n"
+                            "Tell me where you'd like to travel today!"
+                        ),
+                        (
+                            f"I'm **AI Rail Assistant**{name_suffix} ✨ — created by **Coderlala Technologies** to make Indian Railways search, smart 2-PNR splits, and ticket booking effortless and lightning-fast! 🚆"
+                        ),
+                    ],
+                    turns,
+                )
+            else:
+                reply = _pick_non_repeating_variant(
+                    seed,
+                    [
+                        (
+                            f"Namaste{name_suffix}! Main **AI Rail Assistant** hoon 🤖🚆 — ek smart **Indian Railways AI Model**, jise **Coderlala Technologies** ke developers ne khaas taur par travel agents aur passengers ki zindagi aasan banane ke liye design aur train kiya hai!\n"
+                            "Mera kaam hai seconds me **live confirmed seats, WL/RAC confirmation %, confirmed 2-PNR split, PNR/chart timing** nikaalna aur aapki booking ko 1-click super-fast banana! 🚀\n"
+                            "Bataiye, aaj kis route ki confirm ticket dhoondhein?"
+                        ),
+                        (
+                            f"Mera naam **AI Rail Assistant** hai{name_suffix} ✨ — mujhe **Coderlala Technologies** ke developers ne Indian Railways search, smart 2-PNR split aur instant auto-fill booking ke liye banaya hai! Aap mujhse Hindi, Hinglish, Marathi ya English me seedha baat kar sakte hain 😊"
+                        ),
+                    ],
+                    turns,
+                )
+            quick_suggestions = [
+                "Kaise kaam karte ho?",
+                "Kya-kya kar sakte ho?",
+                "Delhi se Mumbai kal 3A confirm",
+            ]
+
+        elif intent == "HOW_IT_WORKS":
+            if lang == "hi":
+                reply = (
+                    f"मेरा काम करने का तरीका बिल्कुल आसान है{name_suffix} ✨:\n"
+                    "1️⃣ **आपकी भाषा समझना:** आप हिंदी, Hinglish, मराठी या English में बस रूट, डेट या WhatsApp पैसेंजर लिस्ट पेस्ट करें।\n"
+                    "2️⃣ **लाइव सीट व कन्फर्मेशन एनालिसिस:** मैं तुरंत लाइव ट्रेन अवेलेबिलिटी चेक करता हूँ और WL/RAC के लिए कन्फर्म होने का चांस (%) बताता हूँ।\n"
+                    "3️⃣ **स्मार्ट 2-PNR स्प्लिट:** डायरेक्ट सीट न मिलने पर बीच के बड़े जंक्शन से 100% कन्फर्म 2-PNR ऑप्शन ढूँढता हूँ।\n"
+                    "4️⃣ **1-क्लिक बुकिंग फॉर्म:** बस `book` लिखें — पैसेंजर डिटेल्स ऑटो-फिल होकर फॉर्म खुल जाता है, और `confirm` लिखते ही रिव्यू तैयार! 🚀"
+                )
+            elif lang == "en":
+                reply = (
+                    f"Here's how I work in 4 simple steps{name_suffix} ✨:\n"
+                    "1️⃣ **Understand Your Request:** Type naturally in English, Hindi, Hinglish, or Marathi — or paste a multi-line WhatsApp passenger list.\n"
+                    "2️⃣ **Live Seats & Confirmation Chance:** I check live train availability and calculate confirmation probability (%) for waitlisted/RAC seats.\n"
+                    "3️⃣ **Confirmed 2-PNR Split Finder:** If direct trains are waitlisted, I check major junctions to find 100% confirmed split journeys.\n"
+                    "4️⃣ **In-Chat Booking & Auto-Fill:** Just type `book` to open an auto-filled booking form, edit any detail right in chat, and type `confirm` when ready! 🚀"
+                )
+            else:
+                reply = (
+                    f"Main 4 simple aur super-fast steps me kaam karta hoon{name_suffix} ✨:\n"
+                    "1️⃣ **Natural Language Samajhna:** Aap Hindi, Hinglish, Marathi ya English me bas route/date likhein — ya client ka WhatsApp passenger message seedha paste karein.\n"
+                    "2️⃣ **Live Seats + Confirm % Analysis:** Main turant live availability check karke WL/RAC ke confirm hone ka chance (%) aur fastest/best train compare karta hoon.\n"
+                    "3️⃣ **Confirmed 2-PNR Split:** Direct seat waiting hone par major junctions se 100% confirmed 2-PNR split options dhoondh kar dikhata hoon.\n"
+                    "4️⃣ **In-Chat Booking Auto-Fill:** Bas `book` bolein — form auto-fill hokar yahin open ho jayega, chat me hi edit karein aur ready hone par `confirm` likh dein! 🚀"
+                )
+            quick_suggestions = [
+                "Kya-kya kar sakte ho?",
+                "Delhi se Jodhpur kal 3A split 2 pnr",
+                "Tum kaun ho?",
+            ]
+
+        elif intent == "HUMAN_PERSONAL_QA":
+            low_raw = raw.lower()
+            if any(k in low_raw for k in ("insaan", "human", "robot", "real", "alive")):
+                reply = (
+                    f"Main insaan nahi, ek smart **AI Rail Assistant** hoon{name_suffix} 🤖🚆 (Coderlala Technologies dwara banaya gaya) — par baat bilkul ek friendly dost ki tarah karta hoon! Fark bas itna hai ki main kabhi thakta nahi aur 24×7 aapki confirm ticket dhoondhne ke liye ready rehta hoon 😄"
+                    if lang != "en"
+                    else f"I'm an **AI Rail Assistant** built by **Coderlala Technologies** 🤖🚆 — not human, so I never get tired and I'm ready 24×7 to hunt down confirmed seats for you like a friendly travel partner! 😄"
+                )
+            elif any(k in low_raw for k in ("kahan rehte", "where do you live")):
+                reply = (
+                    f"Mera ghar seedha aapke **AI Rail Search** chat me hai{name_suffix} 😄🚆 — jab bhi aap browser kholte hain, main yahin aapki seva me hazir milta hoon!"
+                    if lang != "en"
+                    else f"I live right here inside your **AI Rail Search** chat{name_suffix} 😄🚆 — always one message away whenever you need a confirmed seat!"
+                )
+            elif any(k in low_raw for k in ("age", "umar", "umr", "old")):
+                reply = (
+                    f"AI ki koi umar nahi hoti{name_suffix} 😉 — main hamesha fresh, updated aur super-fast rehta hoon! Bataiye aaj kis route ki train check karein?"
+                    if lang != "en"
+                    else f"AI doesn't age{name_suffix} 😉 — I stay fresh, fast, and always ready to help with your bookings!"
+                )
+            elif any(k in low_raw for k in ("thakte", "sote", "khate", "sleep", "eat", "tired")):
+                reply = (
+                    f"Na neend aati hai, na bhookh lagti hai{name_suffix} 😄 — bas subah 10:30 / 11:30 Tatkal rush ho ya raat ke 2 baje urgent booking, main 24×7 full energy me ready rehta hoon! ⚡"
+                    if lang != "en"
+                    else f"No sleep, no coffee breaks needed{name_suffix} 😄 — whether it's the 10:30 AM Tatkal rush or a 2 AM urgent ticket, I'm active 24×7! ⚡"
+                )
+            else:
+                reply = (
+                    f"Haha mast sawaal hai{name_suffix} 😄 Main to 24×7 sirf **confirm seats aur travel agents ki help** me busy rehta hoon — shaadi-vaadi ka time hi kahan! Chalo batao aaj kaunsi train dekhni hai? 🚆"
+                    if lang != "en"
+                    else f"Haha great question{name_suffix} 😄 I'm too busy finding confirmed train seats 24×7! Tell me how I can help you today 🚆"
+                )
+            quick_suggestions = ["Tum kaun ho?", "Kaise kaam karte ho?", "Delhi se Jaipur kal 3A"]
 
         elif intent == "JOKE_SHAYARI":
             reply = _pick_non_repeating_variant(
@@ -1584,27 +1769,45 @@ class RailConversationModel:
             )
 
         elif intent == "CAPABILITIES":
-            if lang == "en":
+            if lang == "hi":
                 reply = (
-                    f"Here's how I can help you{name_suffix}:\n"
-                    "• Instant Train Search in English, Hindi, Hinglish & Marathi\n"
-                    "• Live IRCTC Seat Availability + ML Confirmation Probability for WL/RAC\n"
-                    "• Confirmed 2-PNR Split Journey (Same-Train seat change & Hub connecting)\n"
-                    "• Auto-fill up to 6 passengers + mobile directly into Booking\n"
-                    "• 10-digit PNR Status & 5-digit Train Charting Time lookup\n"
-                    "• Chat commands like `book first train`, travel ideas, & friendly conversation!"
+                    f"मैं आपकी इन सभी चीज़ों में मदद कर सकता हूँ{name_suffix} 🚀:\n"
+                    "• **मल्टी-लैंग्वेज ट्रेन सर्च:** हिंदी, Hinglish, मराठी या English में तुरंत ट्रेन खोजें\n"
+                    "• **लाइव सीट + कन्फर्मेशन %:** लाइव अवेलेबिलिटी के साथ WL/RAC का कन्फर्म चांस (%) देखें\n"
+                    "• **कन्फर्म 2-PNR स्प्लिट जर्नी:** डायरेक्ट वेटिंग होने पर Same-Train और Hub Connecting कन्फर्म ऑप्शन\n"
+                    "• **WhatsApp 6-पैसेंजर ऑटो-फिल:** पैसेंजर लिस्ट पेस्ट करें या `repeat passengers` बोलें — फॉर्म खुद भर जाएगा\n"
+                    "• **चैट में ही बुकिंग व एडिट:** `book`, `mobile ...`, `berth lower` और `confirm` लिखकर सेकंड्स में बुकिंग\n"
+                    "• **10-डिजिट PNR व 5-डिजिट चार्ट टाइम:** किसी भी ट्रेन का चार्टिंग टाइम और PNR स्टेटस तुरंत जानें\n"
+                    "• **स्मार्ट ट्रैवल एडवाइस:** फैमिली/सीनियर सिटीजन के लिए बेस्ट ट्रेन, Tatkal नियम और फ्रेंडली बातचीत!"
+                )
+            elif lang == "en":
+                reply = (
+                    f"Here's everything I can do for you{name_suffix} 🚀:\n"
+                    "• **Multi-Language Train Search:** Search naturally in English, Hindi, Hinglish & Marathi\n"
+                    "• **Live Seats + Confirmation %:** Real-time availability with WL/RAC confirmation prediction\n"
+                    "• **Confirmed 2-PNR Split Journeys:** Same-Train seat change & major-hub confirmed splits\n"
+                    "• **WhatsApp 6-Pax Auto-Fill & Repeat Memory:** Paste passenger lists or say `repeat passengers`\n"
+                    "• **In-Chat Booking & Live Edits:** Type `book`, edit mobile/berth/passengers in chat, then `confirm`\n"
+                    "• **10-Digit PNR & 5-Digit Chart Time:** Instant PNR status and train charting schedule\n"
+                    "• **Smart Rail Advisory:** Fastest/cheapest comparisons, family/senior berth picks, Tatkal rules & friendly chat!"
                 )
             else:
                 reply = (
-                    f"Main aapki in sab cheezon me madad kar sakta hoon{name_suffix}:\n"
-                    "• Hindi, Hinglish, Marathi ya English me instant Train Search\n"
-                    "• Live IRCTC Seats + WL/RAC ke liye AI Confirmation % prediction\n"
-                    "• Confirmed 2-PNR Split Journey (Same-Train & Hub Connecting)\n"
-                    "• 6 Passengers tak details paste karein — booking form me 1-click auto-fill\n"
-                    "• 10-digit PNR Status aur 5-digit Train Charting Time\n"
-                    "• Seedha bolein `ye wala book krdo` — booking modal khud khul jayega, aur normal gup-shup bhi!"
+                    f"Main aapki in sab cheezon me madad kar sakta hoon{name_suffix} 🚀:\n"
+                    "• **Multi-Language Train Search:** Hindi, Hinglish, Marathi ya English me instant train dhoondhna\n"
+                    "• **Live Seats + Confirm % Prediction:** Real-time availability + WL/RAC confirm hone ka exact chance (%)\n"
+                    "• **Confirmed 2-PNR Split Journey:** Direct WL hone par Same-Train seat change & Major-Hub 100% confirmed split\n"
+                    "• **WhatsApp 6-Pax Auto-Fill & Repeat Clients:** Multi-line passenger list paste karein ya `repeat passengers` bolein\n"
+                    "• **In-Chat Booking & Edits:** Seedha bolein `book` — yahin form khulega, chat me hi edit karein aur `confirm` likhein\n"
+                    "• **10-Digit PNR & 5-Digit Chart Time:** Live PNR status aur kisi bhi train ka charting time\n"
+                    "• **Smart Travel Advice & Friendly Chat:** Best train comparison, Tatkal timing rules, aur natural gup-shup!"
                 )
             suggested_choices = build_default_choices(lang)
+            quick_suggestions = [
+                "Kaise kaam karte ho?",
+                "Delhi se Mumbai kal 3A split 2 pnr",
+                "12952 chart time",
+            ]
 
         elif intent == "THANKS":
             if lang == "en":
