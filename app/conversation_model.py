@@ -76,7 +76,10 @@ _FAQ_OR_RULE_QUESTION_RE = re.compile(
 
 
 _NON_RAIL_UTILITY_RE = re.compile(
-    r"\b(?:convert|conversion|translate|translation|timezone|time\s*zone|ist|utc|gmt|est|pst|cst|mst|usd|inr|eur|gbp|celsius|fahrenheit|pdf|jpg|png|docx|excel|csv|json|html|css|python|javascript|sql|coding|programming|recipe|lyrics|cricket|weather|temperature|calculate|equation|meaning\s+of|definition\s+of|synonym|antonym|grammar|essay|email\s+to|letter\s+to|message\s+to)\b",
+    r"\b(?:convert|conversion|translate|translation|timezone|time\s*zone|ist|utc|gmt|est|pst|cst|mst|usd|inr|eur|gbp|celsius|fahrenheit|pdf|jpg|png|docx|excel|csv|json|html|css|python|javascript|sql|coding|programming|recipe|lyrics|cricket|weather|temperature|calculate|equation|meaning\s+of|definition\s+of|synonym|antonym|grammar|essay|email\s+to|letter\s+to|message\s+to|iphone|samsung|android|laptop|whatsapp|instagram|youtube|reels|netflix|spotify|gym|yoga|diet|workout|salary|resume|interview|stock|crypto|bitcoin|share\s*market|horoscope|rashifal)\b"
+    r"|\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)\s+(?:to|se|-)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)\b"
+    r"|\b\d{1,2}\s*(?:am|pm)\s+(?:to|se|-)\s+\d{1,2}\s*(?:am|pm)\b"
+    r"|\b(?:dil|man|mann|ghar|phone|call|whatsapp|email|subah|din|raat|office|work|head|face|door|day|step|side|time|top|zero|start)\s+(?:to|se)\s+(?:shukriya|thanks|kaam|office|home|shaam|sham|raat|din|toe|face|door|day|step|side|time|bottom|hero|end|finish|message)\b",
     re.IGNORECASE,
 )
 _EXPLICIT_RAIL_PROOF_RE = re.compile(

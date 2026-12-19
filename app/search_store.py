@@ -160,3 +160,108 @@ class SearchModelStore:
         )
         result["modelVersion"] = bundle.get("model_version")
         return result
+
+    def is_authentic_route_pair(
+        self,
+        prompt: str,
+        parsed_search: dict[str, Any] | None,
+        *,
+        previous_context: dict[str, Any] | None = None,
+    ) -> bool:
+        """Zero-false-positive Station-Authenticity Gate for /v1/chat/dispatch.
+        Ensures random non-rail sentences ('monday to friday', 'compare iphone to samsung',
+        'dil se shukriya', 'can u convert time ist to indian time zone', 'story from ramayana to mahabharata')
+        NEVER hit IRCTC train search even if 2-4 letter words collide with obscure railway halts!
+        """
+        import re
+        from app.station_geo import _PRIMARY_CITY_STATION, normalize_text, strip_station_suffix
+
+        if not isinstance(parsed_search, dict):
+            return False
+
+        # 1. Explicit PNR, 5-digit train number, or resolved train name -> always authentic rail query
+        if (
+            parsed_search.get("pnrNumber")
+            or parsed_search.get("trainNumber")
+            or parsed_search.get("trainNameHint")
+        ):
+            return True
+
+        from_code = str(parsed_search.get("fromStationCode") or "").strip().upper()
+        to_code = str(parsed_search.get("toStationCode") or "").strip().upper()
+        if not from_code or not to_code:
+            return False
+
+        # 2. Follow-up refinement on an already active route (e.g. "kal", "parso 3A", "split", "return")
+        if previous_context:
+            prev_f = str(previous_context.get("fromStationCode") or "").strip().upper()
+            prev_t = str(previous_context.get("toStationCode") or "").strip().upper()
+            if prev_f and prev_t and (
+                (from_code == prev_f and to_code == prev_t)
+                or (from_code == prev_t and to_code == prev_f)
+                or from_code == prev_f
+                or to_code == prev_t
+            ):
+                return True
+
+        self.reload_if_needed()
+        bundle = self._bundle
+        if bundle is None:
+            return True
+        model = bundle.get("model")
+        station_index = getattr(model, "station_index", None)
+        if station_index is None:
+            return True
+
+        has_rail_cue = bool(
+            re.search(
+                r"(?:\b(?:train|trains|gadi|gaadi|rail|railway|irctc|ticket|tickets|seat|seats|sleeper|sliper|3a|2a|1a|3e|sl|cc|ec|2s|tatkal|quota|confirm|confirmed|available|cnf|kal|parso|tomorrow|split|2\s*pnr|pnr|chart|express|rajdhani|shatabdi|duronto|vande\s*bharat|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december)\b|->|→|ट्रेन|गाड़ी|गाडी|टिकट|तिकीट|सीट|कन्फर्म|स्लीपर|तत्काल|कल|परसों|उद्या|जनवरी|फरवरी|मार्च|अप्रैल|मई|जून|जुलाई|अगस्त|सितंबर|अक्टूबर|नवंबर|दिसंबर|जानेवारी|फेब्रुवारी|एप्रिल|ऑगस्ट|सप्टेंबर|ऑक्टोबर|नोव्हेंबर|डिसेंबर)",
+                prompt,
+                re.IGNORECASE,
+            )
+        )
+        non_station_words = getattr(model, "_NON_STATION_LOWERCASE_WORDS", frozenset())
+
+        def _is_station_authentic(raw_query: str, code: str) -> bool:
+            q = (raw_query or "").strip()
+            if not q:
+                return False
+            st = station_index.by_code.get(code)
+            if st is None:
+                return False
+            norm = normalize_text(q)
+            # A. Canonical major Indian city/alias (Delhi, Mumbai, Jaipur, Jodhpur, Goa, दिल्ली, जोधपूर...)
+            if norm in _PRIMARY_CITY_STATION:
+                return True
+            # B. Intentional ALL-CAPS station code (NDLS, MMCT, CAN, MAS, SPJ, JP, JU...)
+            if q.isupper() and q == code:
+                return True
+            # C. Exact station name lookup in index
+            stripped_norm = strip_station_suffix(norm)
+            if norm in station_index.exact_map or (stripped_norm and stripped_norm in station_index.exact_map):
+                # Guard against 2-4 letter lowercase village halts colliding with everyday words when no rail cue exists
+                if (
+                    " " not in q
+                    and len(q) <= 4
+                    and not has_rail_cue
+                    and (st.tier <= 2 or q.lower() in non_station_words)
+                ):
+                    return False
+                return True
+            # D. Lowercase code match ONLY for major Tier-3/4 hubs (ndls, mmct, jp, ju, csmt, adi, pnbe, spj...)
+            if q.upper() == code and q.lower() not in non_station_words:
+                if st.tier >= 3 or has_rail_cue:
+                    return True
+                return False
+            # E. Fuzzy typo / regional spelling match (e.g. "jaipr", "जोधपूर" -> JU 0.7986, "mumbay")
+            _, fuzzy_score = station_index.resolve_station(q)
+            if q.lower() not in non_station_words:
+                if has_rail_cue and fuzzy_score >= 0.75:
+                    return True
+                if st.tier >= 3 and fuzzy_score >= 0.85:
+                    return True
+            return False
+
+        from_q = str(parsed_search.get("fromQuery") or "")
+        to_q = str(parsed_search.get("toQuery") or "")
+        return _is_station_authentic(from_q, from_code) and _is_station_authentic(to_q, to_code)

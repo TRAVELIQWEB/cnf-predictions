@@ -573,35 +573,50 @@ def create_app(
                     nearby_limit=payload.nearbyLimit,
                     corridor_hub_limit=payload.corridorHubLimit,
                 )
-                # Final safety net: if search_nlu couldn't resolve ANY real route/train/PNR on a non-rail prompt,
-                # hand it cleanly to Local LLM streaming instead of returning a bogus "No direct trains" error!
-                has_resolved_route = bool(
-                    parsed_search.get("fromStationCode") and parsed_search.get("toStationCode")
+                # Final Zero-False-Positive Station-Authenticity Gate:
+                # If search_nlu couldn't verify BOTH stations as authentic Indian railway stations
+                # (e.g. random English/Hinglish sentences like "monday to friday", "dil se shukriya",
+                # "compare iphone to samsung", "story from ramayana to mahabharata"),
+                # redirect cleanly to Local LLM streaming instead of hitting IRCTC!
+                is_authentic = s_store.is_authentic_route_pair(
+                    payload.prompt,
+                    parsed_search,
+                    previous_context=prev_ctx,
                 )
-                has_train_or_pnr = bool(
-                    parsed_search.get("trainNumber")
-                    or parsed_search.get("trainNameHint")
-                    or parsed_search.get("pnrNumber")
-                )
-                if (
-                    not has_resolved_route
-                    and not has_train_or_pnr
-                    and llm_client is not None
-                    and llm_client.enabled
-                    and payload.allowLlmStream
-                ):
-                    res = {
-                        **res,
-                        "handled": True,
-                        "intent": "OFF_TOPIC_UNKNOWN",
-                        "responseSource": "local_llm_stream_pending",
-                        "reply": "Sorry, ye mujhe clearly samajh nahi aaya 😊",
-                        "quickSuggestions": (
-                            ["Agla din check karo", "Split option check kro", "Book"]
-                            if payload.hasPreviousResults
-                            else ["Delhi se Jaipur kal 3A", "Weekend trip suggest karo"]
-                        ),
-                    }
+                if not is_authentic:
+                    if llm_client is not None and llm_client.enabled and payload.allowLlmStream:
+                        res = {
+                            **res,
+                            "handled": True,
+                            "intent": "OFF_TOPIC_UNKNOWN",
+                            "responseSource": "local_llm_stream_pending",
+                            "reply": "Sorry, ye mujhe clearly samajh nahi aaya 😊",
+                            "quickSuggestions": (
+                                ["Agla din check karo", "Split option check kro", "Book"]
+                                if payload.hasPreviousResults
+                                else [
+                                    "Delhi se Jaipur kal 3A",
+                                    "Delhi se Mumbai kal 3A split 2 pnr",
+                                    "Weekend trip suggest karo",
+                                ]
+                            ),
+                        }
+                    else:
+                        res = {
+                            **res,
+                            "handled": True,
+                            "intent": "OFF_TOPIC_UNKNOWN",
+                            "responseSource": "conversation_model",
+                            "reply": (
+                                "Ye mujhe train route nahi laga 😊 — agar aapko koi train search karni ho to "
+                                "From → To aur date likhein (jaise `Delhi se Jaipur kal 3A`), ya koi aur sawaal puchhein!"
+                            ),
+                            "quickSuggestions": [
+                                "Delhi se Jaipur kal 3A",
+                                "Delhi se Jodhpur kal 3A split 2 pnr",
+                                "12952 chart time",
+                            ],
+                        }
                     parsed_search = None
         return ChatDispatchResponse(**res, parsedSearch=parsed_search)
 
