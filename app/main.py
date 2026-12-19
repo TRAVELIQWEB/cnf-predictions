@@ -573,6 +573,36 @@ def create_app(
                     nearby_limit=payload.nearbyLimit,
                     corridor_hub_limit=payload.corridorHubLimit,
                 )
+                # Final safety net: if search_nlu couldn't resolve ANY real route/train/PNR on a non-rail prompt,
+                # hand it cleanly to Local LLM streaming instead of returning a bogus "No direct trains" error!
+                has_resolved_route = bool(
+                    parsed_search.get("fromStationCode") and parsed_search.get("toStationCode")
+                )
+                has_train_or_pnr = bool(
+                    parsed_search.get("trainNumber")
+                    or parsed_search.get("trainNameHint")
+                    or parsed_search.get("pnrNumber")
+                )
+                if (
+                    not has_resolved_route
+                    and not has_train_or_pnr
+                    and llm_client is not None
+                    and llm_client.enabled
+                    and payload.allowLlmStream
+                ):
+                    res = {
+                        **res,
+                        "handled": True,
+                        "intent": "OFF_TOPIC_UNKNOWN",
+                        "responseSource": "local_llm_stream_pending",
+                        "reply": "Sorry, ye mujhe clearly samajh nahi aaya 😊",
+                        "quickSuggestions": (
+                            ["Agla din check karo", "Split option check kro", "Book"]
+                            if payload.hasPreviousResults
+                            else ["Delhi se Jaipur kal 3A", "Weekend trip suggest karo"]
+                        ),
+                    }
+                    parsed_search = None
         return ChatDispatchResponse(**res, parsedSearch=parsed_search)
 
     @application.post(

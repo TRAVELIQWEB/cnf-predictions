@@ -996,27 +996,68 @@ class RailSearchNLUModel:
         )
         return from_query, to_query, avg_conf
 
+    # Everyday lowercase English words that collide with 2-4 letter Indian railway station codes
+    # (e.g. "can" -> CAN Kannur, "time" -> TIM Timmanacherla, "usd" -> USD, "hindi" -> HIND, "how" -> MHOW).
+    # Only reject when NOT typed in ALL-CAPS (so intentional "CAN to MAS" still resolves!).
+    _NON_STATION_LOWERCASE_WORDS = frozenset({
+        "can", "could", "would", "should", "will", "shall", "may", "might", "must",
+        "time", "times", "zone", "zones", "convert", "translate", "change", "compare",
+        "ist", "utc", "gmt", "est", "pst", "cst", "mst", "usd", "inr", "eur", "gbp",
+        "hindi", "english", "marathi", "indian", "india", "world", "local", "global",
+        "how", "what", "why", "who", "where", "when", "which", "whom", "whose",
+        "you", "your", "yours", "are", "was", "were", "been", "being", "have", "has", "had",
+        "did", "does", "done", "doing", "make", "made", "take", "took", "give", "gave",
+        "get", "got", "let", "put", "set", "try", "use", "used", "using", "way", "ways",
+        "new", "now", "out", "off", "too", "yes", "not", "but", "any", "man", "men",
+        "one", "two", "six", "ten", "run", "ran", "car", "bus", "bar", "bad", "big",
+        "bit", "box", "buy", "cat", "cup", "cut", "dad", "dog", "eat", "end", "far",
+        "fit", "fly", "fun", "gas", "god", "gun", "guy", "hat", "her", "hey", "him",
+        "his", "hit", "hot", "ice", "job", "joy", "key", "kid", "law", "lay", "leg",
+        "lie", "log", "lot", "low", "mad", "map", "met", "mix", "mom", "net", "odd",
+        "oil", "old", "own", "pay", "pen", "per", "pet", "pin", "pop", "pot", "pro",
+        "pub", "rat", "raw", "red", "rid", "row", "sad", "sat", "saw", "say", "sea",
+        "see", "she", "sit", "sky", "son", "sum", "sun", "tab", "tag", "tax", "tea",
+        "the", "tie", "tip", "top", "toy", "van", "war", "wax", "web", "wet", "win",
+        "wit", "won", "wow", "yet", "zip", "zoo", "pdf", "jpg", "png", "word", "excel",
+        "code", "text", "file", "link", "email", "handle", "angry", "stress", "office",
+        "weekend", "enjoy", "plan", "idea", "tips", "life", "monsoon", "winter", "summer",
+        "weather", "client", "clients", "sleep", "work", "music", "movie", "cricket",
+    })
+
     def _resolve_span_smart(self, span: str) -> tuple[Any, float, str]:
         """Resolve a possibly multi-word station span (trimming stray trailing/leading words if needed)."""
         if not span:
             return None, 0.0, ""
-        st, score = self.station_index.resolve_station(span)
+        stripped = span.strip()
+        if (
+            " " not in stripped
+            and not stripped.isupper()
+            and stripped.lower() in self._NON_STATION_LOWERCASE_WORDS
+        ):
+            return None, 0.0, ""
+        st, score = self.station_index.resolve_station(stripped)
         if st and score >= 0.78:
-            return st, score, span
-        parts = span.split()
+            return st, score, stripped
+        parts = stripped.split()
         if len(parts) > 1:
             # Try sub-phrases (longest first, preferring non-stop words)
-            best = (st, score, span)
+            best = (st, score, stripped)
             for length in range(len(parts) - 1, 0, -1):
                 for start in range(0, len(parts) - length + 1):
                     sub = " ".join(parts[start : start + length])
                     if all(w.lower() in _STOP_WORDS for w in sub.split()):
                         continue
+                    if (
+                        " " not in sub
+                        and not sub.isupper()
+                        and sub.lower() in self._NON_STATION_LOWERCASE_WORDS
+                    ):
+                        continue
                     cand_st, cand_score = self.station_index.resolve_station(sub)
                     if cand_st and cand_score > best[1]:
                         best = (cand_st, cand_score, sub)
             return best
-        return st, score, span
+        return st, score, stripped
 
     def parse(
         self,

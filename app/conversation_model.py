@@ -75,12 +75,29 @@ _FAQ_OR_RULE_QUESTION_RE = re.compile(
 )
 
 
+_NON_RAIL_UTILITY_RE = re.compile(
+    r"\b(?:convert|conversion|translate|translation|timezone|time\s*zone|ist|utc|gmt|est|pst|cst|mst|usd|inr|eur|gbp|celsius|fahrenheit|pdf|jpg|png|docx|excel|csv|json|html|css|python|javascript|sql|coding|programming|recipe|lyrics|cricket|weather|temperature|calculate|equation|meaning\s+of|definition\s+of|synonym|antonym|grammar|essay|email\s+to|letter\s+to|message\s+to)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_RAIL_PROOF_RE = re.compile(
+    r"\b(?:train|trains|rail|railway|irctc|pnr|ticket|tickets|sleeper|tatkal|chart|split|2\s*pnr|express|rajdhani|shatabdi|duronto|vande\s*bharat|3a|2a|1a|3e|sl|cc|ec|2s|\d{5}|\d{10})\b",
+    re.IGNORECASE,
+)
+
+
+_UPPERCASE_CODE_ROUTE_RE = re.compile(
+    r"\b(?!IST\b|UTC\b|GMT\b|EST\b|PST\b|USD\b|INR\b|EUR\b|GBP\b|PDF\b|JPG\b|PNG\b)[A-Z]{2,5}\s+(?:to|TO|se|SE|->|→)\s+(?!IST\b|UTC\b|GMT\b|EST\b|PST\b|USD\b|INR\b|EUR\b|GBP\b|PDF\b|JPG\b|PNG\b)[A-Z]{2,5}\b"
+)
+
+
 def _has_positive_search_proof(raw: str, has_previous_results: bool) -> bool:
     """Gate 2 — Converse-by-Default, Search ONLY on Positive Proof!
-    Prevents unrelated mid-chat text ('hy hello', 'wait 1 min', 'customer gussa hai', etc.)
-    from EVER falling into TRAIN_SEARCH and re-searching the previous route!
+    Prevents unrelated mid-chat text ('hy hello', 'wait 1 min', 'customer gussa hai',
+    'can u convert time ist to indian time zone', etc.) from EVER falling into TRAIN_SEARCH!
     """
-    if _ROUTE_PATTERN_RE.search(raw):
+    if _NON_RAIL_UTILITY_RE.search(raw) and not _EXPLICIT_RAIL_PROOF_RE.search(raw):
+        return False
+    if _UPPERCASE_CODE_ROUTE_RE.search(raw) or _ROUTE_PATTERN_RE.search(raw):
         return True
     if _SPLIT_ACTION_RE.search(raw) and not _SPLIT_FAQ_QUESTION_RE.search(raw):
         return True
@@ -105,7 +122,7 @@ def _has_positive_search_proof(raw: str, has_previous_results: bool) -> bool:
         return True
     return False
 _ROUTE_PATTERN_RE = re.compile(
-    r"(?:\b(?!(?:me|mein|inme|unme|dono|sab|sabhi|kis|kahan|pehle|aaj|kal|parso|subah|raat|how|want|need|try|able|used|going|ready|best|good|safe|better)\b)[a-z\u0900-\u097F]{2,}\s+(?:to|se|from|->|→|ते|से)\s+(?!(?:kaunsi|konsi|kaunsa|konsa|kya|kaise|kitna|zyada|jyada|kam|pehle|baad|behtar|better|best|confirm|book|check|karna|karu|karun|lena|lu|milega|hota|hai|ho|me|mein)\b)[a-z\u0900-\u097F]{2,}\b|\bfrom\s*[:=\-]\s*[a-z\u0900-\u097F]{2,}[\s\S]{0,120}\bto\s*[:=\-]\s*[a-z\u0900-\u097F]{2,}\b|\b\d{10}\b|\b\d{5}\s*(?:chart|चार्ट)\b)",
+    r"(?:\b(?!(?:me|mein|inme|unme|dono|sab|sabhi|kis|kahan|pehle|aaj|kal|parso|subah|raat|how|what|why|who|where|when|can|could|would|should|will|want|need|try|able|used|going|ready|best|good|safe|better|nice|happy|easy|hard|like|love|have|has|had|time|back|way|talk|speak|listen|write|send|reply|convert|translate|change|compare|add|ist|utc|gmt|est|pst|usd|inr|eur|gbp|hindi|english|marathi|indian|pdf|word|excel|text|file|email|code|link|km|miles|close|next|due|up|out|in|about|welcome|thanks|sorry)\b)[a-z\u0900-\u097F]{2,}\s+(?:to|se|from|->|→|ते|से)\s+(?!(?:kaunsi|konsi|kaunsa|konsa|kya|kaise|kitna|zyada|jyada|kam|pehle|baad|behtar|better|best|confirm|book|check|karna|karu|karun|lena|lu|milega|hota|hai|ho|me|mein|be|do|go|get|make|take|have|see|know|say|tell|talk|speak|work|sleep|eat|play|learn|read|write|find|help|handle|fix|use|try|buy|pay|send|give|keep|meet|stay|live|come|start|stop|open|close|ist|utc|gmt|est|pst|usd|inr|eur|gbp|hindi|english|marathi|indian|time|zone|pdf|word|excel|text|file|email|code|link|km|miles|client|customer|you|me|him|her|us|them|it|this|that|the|a|an|my|your|our|their)\b)[a-z\u0900-\u097F]{2,}\b|\bfrom\s*[:=\-]\s*[a-z\u0900-\u097F]{2,}[\s\S]{0,120}\bto\s*[:=\-]\s*[a-z\u0900-\u097F]{2,}\b|\b\d{10}\b|\b\d{5}\s*(?:chart|चार्ट)\b)",
     re.IGNORECASE,
 )
 _ADVISORY_QUESTION_RE = re.compile(
