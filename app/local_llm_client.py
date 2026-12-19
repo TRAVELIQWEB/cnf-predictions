@@ -592,28 +592,39 @@ class LocalLLMClient:
                         except ValueError:
                             continue
                         delta = str((chunk.get("message") or {}).get("content") or "")
-                        if chunk.get("done"):
-                            if delta:
-                                yield delta
-                            break
+                        is_done = bool(chunk.get("done"))
+                    if not is_openai_compat and is_done and not delta:
+                        break
 
                     if not delta:
                         continue
-                    # Suppress optional <think>...</think> blocks cleanly
-                    if "<think>" in delta:
-                        in_think = True
-                        delta = delta.split("<think>", 1)[0]
-                    if in_think:
-                        if "</think>" in delta:
-                            in_think = False
-                            delta = delta.split("</think>", 1)[-1]
+                    # Suppress optional <think>...</think> blocks cleanly (both single-chunk & multi-chunk)
+                    cleaned = ""
+                    cursor = delta
+                    while cursor:
+                        if in_think:
+                            end_idx = cursor.find("</think>")
+                            if end_idx == -1:
+                                cursor = ""
+                            else:
+                                in_think = False
+                                cursor = cursor[end_idx + len("</think>") :]
                         else:
-                            continue
-                    if delta:
-                        total_chars += len(delta)
+                            start_idx = cursor.find("<think>")
+                            if start_idx == -1:
+                                cleaned += cursor
+                                cursor = ""
+                            else:
+                                cleaned += cursor[:start_idx]
+                                in_think = True
+                                cursor = cursor[start_idx + len("<think>") :]
+                    if cleaned:
+                        total_chars += len(cleaned)
                         if total_chars > 750:
                             break
-                        yield delta
+                        yield cleaned
+                    if not is_openai_compat and is_done:
+                        break
         except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
             logger.debug("Local LLM stream ended/skipped (%s)", exc)
         finally:
