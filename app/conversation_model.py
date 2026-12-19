@@ -51,6 +51,53 @@ _BOOK_VERB_RE = re.compile(
     r"\b(book|booking|krdo|kardo|kar\s*do|book\s*karo|book\s*kro|book\s*kr|book\s*kar\s*de|proceed|confirm\s*krdo|confirm\s*kardo|ticket\s*bana\s*do|बुक\s*कर|बुक\s*करो|बुक\s*करा)\b",
     re.IGNORECASE,
 )
+_NON_PNR_CODE_RE = re.compile(
+    r"^(?:[A-Z]{1,6}\d{6,24}|\d{6,9}|\d{11,22}|[A-Z0-9_-]{12,32})$",
+    re.IGNORECASE,
+)
+
+# Indian States -> Top Major Railway Junctions (so "delhi se utrapradesh confrim" gives clickable city options instead of gibberish!)
+_STATE_MAJOR_CITIES: list[tuple[re.Pattern[str], str, list[str]]] = [
+    (re.compile(r"\b(?:uttar\s*pradesh|utr?a\s*pradesh|uttarpradesh|u\.?p\.?|उत्तर\s*प्रदेश)\b", re.IGNORECASE), "Uttar Pradesh", ["Lucknow", "Varanasi", "Kanpur", "Prayagraj", "Gorakhpur"]),
+    (re.compile(r"\b(?:rajasthan|rajsthan|rajisthan|राजस्थान)\b", re.IGNORECASE), "Rajasthan", ["Jaipur", "Jodhpur", "Udaipur", "Ajmer", "Bikaner"]),
+    (re.compile(r"\b(?:maharashtra|maharastra|mh|महाराष्ट्र)\b", re.IGNORECASE), "Maharashtra", ["Mumbai", "Pune", "Nagpur", "Nashik", "Solapur"]),
+    (re.compile(r"\b(?:bihar|बिहार)\b", re.IGNORECASE), "Bihar", ["Patna", "Gaya", "Muzaffarpur", "Darbhanga", "Bhagalpur"]),
+    (re.compile(r"\b(?:gujarat|gujrat|गुजरात)\b", re.IGNORECASE), "Gujarat", ["Ahmedabad", "Surat", "Vadodara", "Rajkot"]),
+    (re.compile(r"\b(?:madhya\s*pradesh|madhyapradesh|m\.?p\.?|मध्य\s*प्रदेश)\b", re.IGNORECASE), "Madhya Pradesh", ["Bhopal", "Indore", "Gwalior", "Jabalpur", "Ujjain"]),
+    (re.compile(r"\b(?:west\s*bengal|bengal|w\.?b\.?|पश्चिम\s*बंगाल)\b", re.IGNORECASE), "West Bengal", ["Kolkata", "Howrah", "Siliguri", "Asansol"]),
+    (re.compile(r"\b(?:punjab|panjab|पंजाब)\b", re.IGNORECASE), "Punjab", ["Amritsar", "Ludhiana", "Jalandhar", "Chandigarh"]),
+    (re.compile(r"\b(?:kerala|kerla|केरल)\b", re.IGNORECASE), "Kerala", ["Kochi", "Thiruvananthapuram", "Kozhikode", "Thrissur"]),
+    (re.compile(r"\b(?:karnataka|कर्नाटक)\b", re.IGNORECASE), "Karnataka", ["Bangalore", "Mysuru", "Mangalore", "Hubballi"]),
+    (re.compile(r"\b(?:tamil\s*nadu|tamilnadu|t\.?n\.?|तमिलनाडु)\b", re.IGNORECASE), "Tamil Nadu", ["Chennai", "Coimbatore", "Madurai", "Trichy"]),
+    (re.compile(r"\b(?:uttarakhand|uttrakhand|उत्तराखंड)\b", re.IGNORECASE), "Uttarakhand", ["Dehradun", "Haridwar", "Rishikesh", "Kathgodam"]),
+    (re.compile(r"\b(?:himachal\s*pradesh|himachal|h\.?p\.?|हिमाचल)\b", re.IGNORECASE), "Himachal Pradesh", ["Shimla", "Kalka", "Pathankot", "Una"]),
+    (re.compile(r"\b(?:odisha|orissa|ओडिशा)\b", re.IGNORECASE), "Odisha", ["Bhubaneswar", "Puri", "Cuttack", "Rourkela"]),
+    (re.compile(r"\b(?:jharkhand|झारखंड)\b", re.IGNORECASE), "Jharkhand", ["Ranchi", "Dhanbad", "Tatanagar", "Bokaro"]),
+    (re.compile(r"\b(?:assam|असम)\b", re.IGNORECASE), "Assam", ["Guwahati", "Dibrugarh", "Silchar", "Jorhat"]),
+    (re.compile(r"\b(?:telangana|तेलंगाना)\b", re.IGNORECASE), "Telangana", ["Secunderabad", "Hyderabad", "Warangal", "Kazipet"]),
+    (re.compile(r"\b(?:andhra\s*pradesh|andhra|आंध्र\s*प्रदेश)\b", re.IGNORECASE), "Andhra Pradesh", ["Visakhapatnam", "Vijayawada", "Tirupati", "Guntur"]),
+    (re.compile(r"\b(?:chhattisgarh|chattisgarh|छत्तीसगढ़)\b", re.IGNORECASE), "Chhattisgarh", ["Raipur", "Bilaspur", "Durg"]),
+    (re.compile(r"\b(?:haryana|हरियाणा)\b", re.IGNORECASE), "Haryana", ["Ambala", "Gurugram", "Panipat", "Hisar"]),
+]
+
+
+def _match_state_in_route(raw: str) -> tuple[str, list[str], str] | None:
+    """Detect when a user types a state name as destination/origin (e.g. 'delhi se utrapradesh confrim')."""
+    if not re.search(r"\b(?:se|to|from|->|→|ते|से)\b", raw, re.IGNORECASE):
+        return None
+    for pat, state_name, cities in _STATE_MAJOR_CITIES:
+        m = pat.search(raw)
+        if m:
+            # Extract the other side (e.g. "Delhi") to build 1-click clickable route chips!
+            before = raw[: m.start()].strip()
+            origin = ""
+            m_orig = re.search(r"([A-Za-z\u0900-\u097F]{2,})\s+(?:se|to|from|->|→|ते|से)\s*$", before, re.IGNORECASE)
+            if m_orig:
+                origin = m_orig.group(1).strip().title()
+            return state_name, cities, origin
+    return None
+
+
 _SECURITY_GUARD_RE = re.compile(
     r"(?:"
     # Prompt injection / system prompt extraction
@@ -1171,6 +1218,86 @@ class RailConversationModel:
                 "bookingFormAction": None,
                 "resultQaType": None,
                 "responseSource": "security_guard",
+                "recommendedTrainNumber": None,
+                "recommendedClass": None,
+                "stateUpdates": None,
+            }
+
+        # 0.1. Non-PNR Transaction / Order ID / Invalid Numeric Code Guard (NEVER send random IDs to Ollama!)
+        stripped_single = raw.strip()
+        if (
+            " " not in stripped_single
+            and not re.fullmatch(r"\d{10}", stripped_single)
+            and not re.fullmatch(r"\d{5}", stripped_single)
+            and _NON_PNR_CODE_RE.fullmatch(stripped_single)
+            and re.search(r"\d", stripped_single)
+        ):
+            code_reply = (
+                f"Ye **10-digit IRCTC PNR** ya **5-digit Train Number** nahi lag raha (`{stripped_single}`) 😊\n"
+                "• **PNR Status** dekhne ke liye exact **10-digit PNR number** paste karein\n"
+                "• **Train Chart Time** ke liye **5-digit Train Number** (jaise `12952 chart`) likhein\n"
+                "• **Train Search** ke liye route likhein (jaise `Delhi se Jaipur kal 3A`)"
+                if lang != "en"
+                else f"That looks like a transaction/order reference (`{stripped_single}`) rather than a **10-digit IRCTC PNR** or **5-digit Train Number** 😊\n"
+                "• Paste a **10-digit PNR** to check live PNR status\n"
+                "• Type a **5-digit Train Number** (e.g. `12952 chart`) for charting time\n"
+                "• Or search a route like `Delhi to Jaipur tomorrow 3A`"
+            )
+            return {
+                "handled": True,
+                "intent": "INVALID_CODE_CLARIFY",
+                "confidence": 0.99,
+                "language": lang,
+                "reply": code_reply,
+                "quickSuggestions": [
+                    "Delhi se Jaipur kal 3A",
+                    "Delhi se Mumbai kal 3A split 2 pnr",
+                    "12952 chart",
+                ],
+                "suggestedChoices": [],
+                "bookingAction": None,
+                "bookingFormAction": None,
+                "resultQaType": None,
+                "responseSource": "conversation_model",
+                "recommendedTrainNumber": None,
+                "recommendedClass": None,
+                "stateUpdates": None,
+            }
+
+        # 0.2. Indian State-Name Route Clarifier ("delhi se utrapradesh confrim" -> clickable major cities of UP!)
+        state_match = _match_state_in_route(raw)
+        if state_match:
+            st_name, st_cities, origin_hint = state_match
+            want_cnf = bool(re.search(r"\b(?:confirm|confrim|cnf|available|avail)\b", raw, re.IGNORECASE))
+            suffix = " kal confirm" if want_cnf else " kal 3A"
+            if origin_hint:
+                city_chips = [f"{origin_hint} se {c}{suffix}" for c in st_cities[:4]]
+                st_reply = (
+                    f"**{st_name}** me bahut saare major railway stations hain{name_suffix} 😊\n"
+                    f"Bataiye **{origin_hint}** se **{st_name}** ke kis city/station ki train check karoon? Neeche se ek tap karein:"
+                    if lang != "en"
+                    else f"**{st_name}** has multiple major railway stations{name_suffix} 😊\n"
+                    f"Which city in **{st_name}** would you like trains to from **{origin_hint}**? Pick one below:"
+                )
+            else:
+                city_chips = [f"Delhi se {c}{suffix}" for c in st_cities[:4]]
+                st_reply = (
+                    f"**{st_name}** ek poora state hai{name_suffix} 😊 Train search ke liye exact **city ya station naam** batayein (jaise {', '.join(st_cities[:4])}):"
+                    if lang != "en"
+                    else f"**{st_name}** is a state with multiple major railway junctions{name_suffix} 😊 Please pick an exact city/station (like {', '.join(st_cities[:4])}):"
+                )
+            return {
+                "handled": True,
+                "intent": "STATE_CITY_CLARIFY",
+                "confidence": 0.99,
+                "language": lang,
+                "reply": st_reply,
+                "quickSuggestions": city_chips,
+                "suggestedChoices": [],
+                "bookingAction": None,
+                "bookingFormAction": None,
+                "resultQaType": None,
+                "responseSource": "conversation_model",
                 "recommendedTrainNumber": None,
                 "recommendedClass": None,
                 "stateUpdates": None,

@@ -2,6 +2,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import time
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
@@ -584,7 +585,33 @@ def create_app(
                     previous_context=prev_ctx,
                 )
                 if not is_authentic:
-                    if llm_client is not None and llm_client.enabled and payload.allowLlmStream:
+                    # If user explicitly asked for a train/confirm route but station name couldn't be recognized,
+                    # give a crisp 0ms station-clarification reply instead of letting a small LLM hallucinate!
+                    looks_like_failed_route_attempt = bool(
+                        re.search(
+                            r"\b(?:train|trains|ticket|seat|confirm|confrim|cnf|sleeper|tatkal|3a|2a|1a|sl|split|2\s*pnr)\b",
+                            payload.prompt,
+                            re.IGNORECASE,
+                        )
+                        and re.search(r"\b(?:se|to|from|->|→|ते|से)\b", payload.prompt, re.IGNORECASE)
+                    )
+                    if looks_like_failed_route_attempt:
+                        res = {
+                            **res,
+                            "handled": True,
+                            "intent": "ROUTE_STATION_CLARIFY",
+                            "responseSource": "conversation_model",
+                            "reply": (
+                                "Mujhe is route me exact **railway station / city name** clearly nahi mila 😊 "
+                                "Kripya exact **From → To station/city** likhein (jaise `Delhi se Lucknow kal confirm` ya `NDLS to JP 3A`)!"
+                            ),
+                            "quickSuggestions": [
+                                "Delhi se Lucknow kal confirm",
+                                "Delhi se Jaipur kal 3A",
+                                "Delhi se Mumbai kal 3A split 2 pnr",
+                            ],
+                        }
+                    elif llm_client is not None and llm_client.enabled and payload.allowLlmStream:
                         res = {
                             **res,
                             "handled": True,

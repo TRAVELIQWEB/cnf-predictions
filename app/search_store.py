@@ -179,11 +179,13 @@ class SearchModelStore:
         if not isinstance(parsed_search, dict):
             return False
 
-        # 1. Explicit PNR, 5-digit train number, or resolved train name -> always authentic rail query
+        # 1. Explicit 10-digit PNR, 5-digit train/chart, or resolved train name -> always authentic rail query
         if (
             parsed_search.get("pnrNumber")
             or parsed_search.get("trainNumber")
             or parsed_search.get("trainNameHint")
+            or re.search(r"(?<!\d)\d{10}(?!\d)", prompt)
+            or re.search(r"\b\d{5}\s*(?:chart|चार्ट)\b", prompt, re.IGNORECASE)
         ):
             return True
 
