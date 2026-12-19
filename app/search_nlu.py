@@ -1047,9 +1047,40 @@ class RailSearchNLUModel:
         from_st, from_score, from_clean = self._resolve_span_smart(from_query)
         to_st, to_score, to_clean = self._resolve_span_smart(to_query)
 
-        # Handle conversational follow-up when previous_context provides route
+        # 1.5. Strict Positive-Proof Check before inheriting previous_context route!
+        # NEVER blindly copy old NDLS->JP route on unrelated chat ("hy", "hy hello", "wait 1 min", "ok")!
+        prev_date_obj: date | None = None
+        if previous_context and previous_context.get("journeyDate"):
+            try:
+                prev_date_obj = date.fromisoformat(str(previous_context["journeyDate"]))
+            except ValueError:
+                prev_date_obj = None
+        parsed_date, date_explicit = extract_date_from_prompt(trimmed, now, prev_date_obj)
+        classes_explicit = extract_classes_from_prompt(prompt_without_pax)
+        has_train_no_or_name = bool(re.search(r"\b\d{5}\b", prompt_without_pax)) or (
+            self.train_index is not None and bool(self.train_index.match_prompt(prompt_without_pax))
+        )
+        has_explicit_refinement_signal = bool(
+            date_explicit
+            or classes_explicit
+            or has_train_no_or_name
+            or bool(passengers)
+            or bool(from_st)
+            or bool(to_st)
+            or re.search(
+                r"\b(tatkal|tq|ss|ld|ladies|senior\s*citizen|general|gn|split|2\s*pnr|break\s*journey|jugaad|jugad|connecting|nearby|"
+                r"only\s*(?:confirmed|available|cnf)|sirf\s*(?:confirm|available|cnf)|all\s*trains?|sabhi\s*trains?|"
+                r"morning|subah|afternoon|dopahar|evening|shaam|sham|night|raat|overnight|"
+                r"fastest|cheapest|earliest|sabse\s*(?:fast|tez|sasta)|agla\s*din|next\s*day|previous\s*day|pichla\s*din|"
+                r"return|wapsi|vaapsi|reverse|swap|ulta|वापसी|तत्काल|स्प्लिट|कल|परसों|आज)\b",
+                prompt_without_pax,
+                re.IGNORECASE,
+            )
+        )
+
+        # Handle conversational follow-up ONLY when positive refinement proof exists
         is_swap = any(t in {"return", "wapsi", "vaapsi", "reverse", "swap", "ulta", "वापसी"} for t in low_tokens)
-        if (not from_st or not to_st) and previous_context:
+        if (not from_st or not to_st) and previous_context and (is_swap or has_explicit_refinement_signal):
             prev_from = str(previous_context.get("fromStation") or "").strip().upper()
             prev_to = str(previous_context.get("toStation") or "").strip().upper()
             if prev_from and prev_to:
@@ -1067,15 +1098,18 @@ class RailSearchNLUModel:
                     to_clean = to_st.code if to_st else prev_to
                     from_score = to_score = 0.95
                     slot_conf = 0.92
+                elif from_st and not to_st:
+                    to_st = self.station_index.by_code.get(self.station_index.canonical_code(prev_to) or prev_to)
+                    to_clean = to_st.code if to_st else prev_to
+                    to_score = 0.95
+                    slot_conf = max(slot_conf, 0.90)
+                elif to_st and not from_st:
+                    from_st = self.station_index.by_code.get(self.station_index.canonical_code(prev_from) or prev_from)
+                    from_clean = from_st.code if from_st else prev_from
+                    from_score = 0.95
+                    slot_conf = max(slot_conf, 0.90)
 
         # 2. Date extraction
-        prev_date_obj: date | None = None
-        if previous_context and previous_context.get("journeyDate"):
-            try:
-                prev_date_obj = date.fromisoformat(str(previous_context["journeyDate"]))
-            except ValueError:
-                prev_date_obj = None
-        parsed_date, date_explicit = extract_date_from_prompt(trimmed, now, prev_date_obj)
         journey_date = parsed_date or (
             str(previous_context["journeyDate"])
             if previous_context and previous_context.get("journeyDate") and not from_query and not to_query
@@ -1085,7 +1119,7 @@ class RailSearchNLUModel:
             journey_date = today_iso
 
         # 3. Classes (using prompt_without_pax so Side Lower berth "SL" isn't mistaken for Sleeper class)
-        classes = extract_classes_from_prompt(prompt_without_pax)
+        classes = classes_explicit
         if not classes:
             if previous_context and previous_context.get("travelClasses") and not from_query and not to_query:
                 classes = [str(c).upper() for c in previous_context["travelClasses"] if str(c).upper() in VALID_CLASSES]

@@ -428,6 +428,7 @@ class LocalLLMClient:
         user_name: str = "",
         language: str = "hinglish",
         recent_turns: list[dict[str, str]] | None = None,
+        active_route_label: str | None = None,
     ) -> str | None:
         if not self.enabled:
             return None
@@ -445,9 +446,14 @@ class LocalLLMClient:
             if user_name
             else ""
         )
+        route_note = (
+            f"The user was recently viewing trains on route {active_route_label}, so keep that context in mind without falsely repeating train lists."
+            if active_route_label
+            else ""
+        )
         system_msg = (
             "You are a warm, witty, friendly Indian Railways AI Travel Assistant built by Coderlala Technologies. "
-            f"{lang_hint} {name_note} "
+            f"{lang_hint} {name_note} {route_note} "
             "Keep replies short (2-3 sentences max), human-like, engaging, and conversational. "
             "NEVER invent fake train numbers, fake fares, fake seat availability, or wrong IRCTC rules "
             "(IRCTC Authorized Agent Tatkal opens at 10:30 AM AC / 11:30 AM Non-AC; ARP is 60 days). "

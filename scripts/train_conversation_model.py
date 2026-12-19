@@ -27,8 +27,9 @@ from app.portable_nlp import PortableLinearClassifier, PortableWordCharVectorize
 
 INTENT_SEEDS: dict[str, list[str]] = {
     "GREETING": [
-        "hi", "hii", "hiii", "hello", "helo", "hey", "heyy", "hlo", "hello there",
-        "hi ai", "hello assistant", "hey buddy", "hi bro", "hello bhai", "hi sir",
+        "hi", "hii", "hiii", "hy", "hyy", "hyyy", "hello", "helo", "helloo", "hey", "heyy", "hlo", "hlw",
+        "hy hello", "hi hello", "hey hi", "hii hello", "hello hi", "hello there", "hi there",
+        "hi ai", "hello assistant", "hey buddy", "hi bro", "hello bhai", "hi sir", "hello ji", "hy bhai",
         "good morning", "good afternoon", "good evening", "gm", "namaste", "namaskar",
         "namaste ji", "pranam", "ram ram", "radhe radhe", "jai shree ram",
         "hello friend", "hey there", "hi rail ai", "hello train bot",
@@ -58,7 +59,9 @@ INTENT_SEEDS: dict[str, list[str]] = {
         "bas aise hi", "bas baat karni hai", "just chatting", "nothing much", "kuch nahi bas",
         "bore ho raha hoon", "im bored", "timepass", "thodi baat karein", "lets talk",
         "aise hi aya tha", "kuch interesting batao", "tell me something interesting",
-        "बोर हो रहा हूँ", "बस ऐसे ही बात करनी है", "कुछ नहीं बस",
+        "wait", "wait 1 min", "ruk jao", "ek minute", "ek second", "hold on",
+        "sun bhai", "acha ek baat batao", "kuch aur puchna hai", "ek sawal tha",
+        "बोर हो रहा हूँ", "बस ऐसे ही बात करनी है", "कुछ नहीं बस", "एक मिनट रुको",
     ],
     "TRAVEL_IDEAS": [
         "kahan ghumne jaun", "weekend trip suggest karo", "suggest a trip", "best place to visit",

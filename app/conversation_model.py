@@ -52,9 +52,44 @@ _BOOK_VERB_RE = re.compile(
     re.IGNORECASE,
 )
 _GREETING_EXACT_RE = re.compile(
-    r"^(?:h+i+|h+e+y+|h+e+l+o+|hlo|hii+|namaste|namaskar|namaskaar|pranam|ram\s*ram|radhe\s*radhe|jai\s*shree\s*ram|good\s*(?:morning|afternoon|evening|night)|gm|gn|yo|sup|नमस्ते|नमस्कार|हेलो|हाय|प्रणाम|राम\s*राम|सुप्रभात)[\s!.,?🙏😊👋]*$",
+    r"^(?:(?:h+i+|h+y+|h+e+y+|h+e+l+o+|hlo|hlw|hii+|namaste|namaskar|namaskaar|pranam|ram\s*ram|radhe\s*radhe|jai\s*shree\s*ram|good\s*(?:morning|afternoon|evening|night)|gm|gn|yo|sup|नमस्ते|नमस्कार|हेलो|हाय|प्रणाम|राम\s*राम|सुप्रभात)(?:[\s,]+(?:h+i+|h+y+|h+e+y+|h+e+l+o+|hlo|hlw|bro|bhai|yaar|sir|ji|there|friend|ai|bot|assistant|नमस्ते|हेलो|हाय)){0,2})[\s!.,?🙏😊👋]*$",
     re.IGNORECASE,
 )
+_SEARCH_REFINEMENT_PROOF_RE = re.compile(
+    r"\b(?:kal|parso|narso|aaj|today|tomorrow|agla\s*din|next\s*day|pichla\s*din|prev(?:ious)?\s*day|"
+    r"jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december|"
+    r"1a|2a|3a|3e|sl|cc|ec|2s|sleeper|sliper|ac\s*train|"
+    r"tatkal|tq|ss|ld|ladies\s*quota|senior\s*citizen\s*quota|"
+    r"only\s*(?:confirmed|available|cnf)|sirf\s*(?:confirm|available|cnf|sleeper|3a|2a|1a|ac)|"
+    r"all\s*trains?|sabhi\s*trains?|return|wapsi|vaapsi|reverse|"
+    r"morning\s*train|subah\s*ki|evening\s*train|shaam\s*ki|night\s*train|raat\s*ki|"
+    r"from\s+[a-z]{2,5}|to\s+[a-z]{2,5}|switch\s+to\s+[a-z]{2,5}|"
+    r"कल|परसों|आज|स्लीपर|तत्काल|वापसी|अगला\s*दिन)\b"
+    r"|\b\d{1,2}\s*(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|दिसंबर|जनवरी|फरवरी)\b"
+    r"|\b\d{5}\b",
+    re.IGNORECASE,
+)
+_FAQ_OR_RULE_QUESTION_RE = re.compile(
+    r"\b(?:kya\s*hota|kya\s*hai|kitne\s*baje|kab\s*khulta|kab\s*banta|timing|rules?|charges?|refund|cancel(?:lation)?|difference|farak|farq|vs\.?|versus|explain|meaning|kaise\s*kaam|what\s*is|how\s*does|when\s*does|कितने\s*बजे|क्या\s*होता|नियम)\b",
+    re.IGNORECASE,
+)
+
+
+def _has_positive_search_proof(raw: str, has_previous_results: bool) -> bool:
+    """Gate 2 — Converse-by-Default, Search ONLY on Positive Proof!
+    Prevents unrelated mid-chat text ('hy hello', 'wait 1 min', 'customer gussa hai', etc.)
+    from EVER falling into TRAIN_SEARCH and re-searching the previous route!
+    """
+    if _ROUTE_PATTERN_RE.search(raw):
+        return True
+    if _SPLIT_ACTION_RE.search(raw) and not _SPLIT_FAQ_QUESTION_RE.search(raw):
+        return True
+    if has_previous_results and _SEARCH_REFINEMENT_PROOF_RE.search(raw) and not _FAQ_OR_RULE_QUESTION_RE.search(raw) and not _ADVISORY_QUESTION_RE.search(raw):
+        return True
+    # Direct 5-digit train number or explicit "train" + city/date query
+    if re.search(r"\b\d{5}\b", raw) and not _ADVISORY_QUESTION_RE.search(raw) and not _FAQ_OR_RULE_QUESTION_RE.search(raw):
+        return True
+    return False
 _ROUTE_PATTERN_RE = re.compile(
     r"(?:\b(?!(?:me|mein|inme|unme|dono|sab|sabhi|kis|kahan|pehle|aaj|kal|parso|subah|raat|how|want|need|try|able|used|going|ready|best|good|safe|better)\b)[a-z\u0900-\u097F]{2,}\s+(?:to|se|from|->|→|ते|से)\s+(?!(?:kaunsi|konsi|kaunsa|konsa|kya|kaise|kitna|zyada|jyada|kam|pehle|baad|behtar|better|best|confirm|book|check|karna|karu|karun|lena|lu|milega|hota|hai|ho|me|mein)\b)[a-z\u0900-\u097F]{2,}\b|\bfrom\s*[:=\-]\s*[a-z\u0900-\u097F]{2,}[\s\S]{0,120}\bto\s*[:=\-]\s*[a-z\u0900-\u097F]{2,}\b|\b\d{10}\b|\b\d{5}\s*(?:chart|चार्ट)\b)",
     re.IGNORECASE,
@@ -1086,10 +1121,8 @@ class RailConversationModel:
             and not _ADVISORY_QUESTION_RE.search(raw)
         ):
             intent, conf = "BOOK_COMMAND", 0.97
-        # 3. Clear route / 10-digit PNR / 5-digit chart / split-search action -> hand directly to search pipeline
-        elif _ROUTE_PATTERN_RE.search(raw) or (
-            _SPLIT_ACTION_RE.search(raw) and not _SPLIT_FAQ_QUESTION_RE.search(raw)
-        ):
+        # Gate 2: Positive Search Proof -> hand to search pipeline ONLY when positive railway proof exists!
+        elif _has_positive_search_proof(raw, has_previous_results):
             return {
                 "handled": False,
                 "intent": "TRAIN_SEARCH",
@@ -1108,22 +1141,26 @@ class RailConversationModel:
         else:
             intent, conf = self.predict_intent(raw)
 
-        if intent == "TRAIN_SEARCH" and conf >= 0.45 and not re.fullmatch(r"\d{1,2}", raw):
-            return {
-                "handled": False,
-                "intent": "TRAIN_SEARCH",
-                "confidence": conf,
-                "language": lang,
-                "reply": "",
-                "quickSuggestions": [],
-                "suggestedChoices": [],
-                "bookingAction": None,
-                "bookingFormAction": None,
-                "resultQaType": None,
-                "responseSource": "router",
-                "recommendedTrainNumber": None,
-                "recommendedClass": None,
-            }
+        # Converse-by-Default Guard: NEVER route ML-predicted TRAIN_SEARCH unless Positive Proof exists!
+        # (Guarantees "hy hello", "wait 1 min", "customer gussa hai", random text NEVER re-search old route!)
+        if intent == "TRAIN_SEARCH":
+            if _has_positive_search_proof(raw, has_previous_results):
+                return {
+                    "handled": False,
+                    "intent": "TRAIN_SEARCH",
+                    "confidence": conf,
+                    "language": lang,
+                    "reply": "",
+                    "quickSuggestions": [],
+                    "suggestedChoices": [],
+                    "bookingAction": None,
+                    "bookingFormAction": None,
+                    "resultQaType": None,
+                    "responseSource": "router",
+                    "recommendedTrainNumber": None,
+                    "recommendedClass": None,
+                }
+            intent = "OFF_TOPIC_UNKNOWN"
 
         if conf < 0.40 and intent not in {"GREETING", "BOOK_COMMAND"}:
             intent = "OFF_TOPIC_UNKNOWN"
@@ -1824,6 +1861,7 @@ class RailConversationModel:
                         user_name=name,
                         language=lang,
                         recent_turns=turns,
+                        active_route_label=previous_route_label,
                     )
                     if llm_enabled
                     else None
@@ -1831,13 +1869,34 @@ class RailConversationModel:
                 if llm_reply:
                     reply = llm_reply
                     response_source = "local_llm"
-                    quick_suggestions = [
-                        "Delhi se Jodhpur kal SL 3A",
-                        "Weekend trip suggest karo",
-                        "Ek railway joke sunao",
-                    ]
+                    quick_suggestions = (
+                        ["Agla din check karo", "Split option check kro", "Book"]
+                        if has_previous_results
+                        else [
+                            "Delhi se Jodhpur kal SL 3A",
+                            "Weekend trip suggest karo",
+                            "Ek railway joke sunao",
+                        ]
+                    )
                 else:
-                    if lang == "hi":
+                    if has_previous_results and previous_route_label:
+                        if lang == "en":
+                            reply = (
+                                f"Got it{name_suffix} 😊 I didn't quite catch that as a train filter — "
+                                f"do you want to update **{previous_route_label}** (like `next day`, `split`, `tatkal`, `book`), or ask something else?"
+                            )
+                        else:
+                            reply = (
+                                f"Samajh nahi aaya{name_suffix} 😊 — kya aap **{previous_route_label}** par koi change dekhna chahte hain "
+                                f"(jaise `agla din`, `split`, `tatkal`, `book`), ya koi aur sawaal hai?"
+                            )
+                        quick_suggestions = [
+                            "Agla din check karo",
+                            "Split option check kro",
+                            "Book",
+                            "Sabse fast train kaunsi hai?",
+                        ]
+                    elif lang == "hi":
                         reply = (
                             f"माफ़ कीजिए{name_suffix}, मैं आपका यह सवाल पूरी तरह समझ नहीं पाया 😊 "
                             "मैं आपका **Indian Railways AI Assistant** हूँ — नीचे दिए गए विकल्पों में से चुनें कि आप क्या पूछना चाहते हैं:"
@@ -1852,13 +1911,14 @@ class RailConversationModel:
                             f"Sorry{name_suffix}, ye prompt mujhe clearly samajh nahi aaya 😊 "
                             "Main aapka **Indian Railways AI Assistant** hoon — neeche diye gaye options me se choose karein ki aap kya puchna chahte hain:"
                         )
-                    suggested_choices = build_default_choices(lang)
-                    quick_suggestions = [
-                        "Delhi se Jodhpur kal SL 3A",
-                        "Weekend trip suggest karo",
-                        "12952 chart",
-                        "Agent ke liye tatkal kab khulta hai?",
-                    ]
+                    if not (has_previous_results and previous_route_label):
+                        suggested_choices = build_default_choices(lang)
+                        quick_suggestions = [
+                            "Delhi se Jodhpur kal SL 3A",
+                            "Weekend trip suggest karo",
+                            "12952 chart",
+                            "Agent ke liye tatkal kab khulta hai?",
+                        ]
 
         computed_state_updates: dict[str, Any] = {}
         if intent == "BOOK_CLARIFY_TRAIN":
