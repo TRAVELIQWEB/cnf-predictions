@@ -42,6 +42,8 @@ from app.schemas import (
     BulkPredictionResponse,
     ChatConverseRequest,
     ChatConverseResponse,
+    ChatDispatchRequest,
+    ChatDispatchResponse,
     ChatModelInfoResponse,
     ModelInfoResponse,
     ModelReloadResponse,
@@ -517,6 +519,56 @@ def create_app(
             local_llm_client=llm_client,
         )
         return ChatConverseResponse(**res)
+
+    @application.post(
+        "/v1/chat/dispatch",
+        response_model=ChatDispatchResponse,
+        tags=["chat"],
+        dependencies=[Depends(require_api_key)],
+    )
+    def chat_dispatch(
+        payload: ChatDispatchRequest,
+        request: Request,
+    ) -> ChatDispatchResponse:
+        """Single-hop unified router: runs conversation_model first; if handled=False (TRAIN_SEARCH),
+        runs search_nlu.parse() in-process with 0ms extra network hop!"""
+        c_store: ConversationModelStore = request.app.state.conversation_model_store
+        if not c_store.ready:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="No trained conversation model is loaded",
+            )
+        llm_client: LocalLLMClient | None = getattr(
+            request.app.state, "local_llm_client", None
+        )
+        res = c_store.converse(
+            payload.prompt,
+            user_name=payload.userName,
+            has_previous_results=payload.hasPreviousResults,
+            previous_route_label=payload.previousRouteLabel,
+            recent_turns=[t.model_dump() for t in payload.recentTurns],
+            search_context=payload.searchContext,
+            active_booking_context=payload.activeBookingContext,
+            user_context=payload.userContext,
+            local_llm_client=llm_client,
+        )
+        parsed_search: dict[str, Any] | None = None
+        if not res.get("handled"):
+            s_store: SearchModelStore = request.app.state.search_model_store
+            if s_store.ready:
+                prev_ctx = (
+                    payload.previousContext.model_dump()
+                    if payload.previousContext is not None
+                    else None
+                )
+                parsed_search = s_store.parse(
+                    payload.prompt,
+                    previous_context=prev_ctx,
+                    nearby_radius_km=payload.nearbyRadiusKm,
+                    nearby_limit=payload.nearbyLimit,
+                    corridor_hub_limit=payload.corridorHubLimit,
+                )
+        return ChatDispatchResponse(**res, parsedSearch=parsed_search)
 
     return application
 

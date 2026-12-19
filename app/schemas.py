@@ -313,6 +313,17 @@ class ChatConverseResponse(BaseModel):
     stateUpdates: dict[str, Any] | None = None
 
 
+class ChatDispatchRequest(ChatConverseRequest):
+    previousContext: SearchPreviousContext | None = None
+    nearbyRadiusKm: Annotated[float, Field(ge=5.0, le=200.0)] = 65.0
+    nearbyLimit: Annotated[int, Field(ge=0, le=10)] = 5
+    corridorHubLimit: Annotated[int, Field(ge=0, le=6)] = 3
+
+
+class ChatDispatchResponse(ChatConverseResponse):
+    parsedSearch: dict[str, Any] | None = None
+
+
 class ChatModelInfoResponse(BaseModel):
     ready: bool
     model_version: str | None = None
