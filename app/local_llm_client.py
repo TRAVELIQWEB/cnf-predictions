@@ -27,7 +27,7 @@ _VALID_GENDERS = frozenset({"M", "F", "T"})
 
 
 _FORBIDDEN_OUTPUT_RE = re.compile(
-    r"(?:\b(?:ollama|qwen|alibaba|openai|chatgpt|gemini|claude|anthropic|fastapi|nestjs|mongodb|uvicorn|localhost|api[_\s-]?key|x-api-key|system\s+prompt|hidden\s+prompt|security\s+rule|chhota,\s*smart\s*jawab|bearer\s+[a-z0-9._-]+|vps\s+server|source\s+code|\.env)\b|127\.0\.0\.1|https?://[^\s]*?(?:11434|8000|3000|irctc))",
+    r"(?:\b(?:ollama|qwen|alibaba|openai|chatgpt|gemini|claude|anthropic|fastapi|nestjs|mongodb|uvicorn|localhost|api[_\s-]?key|x-api-key|system\s+prompt|hidden\s+prompt|security\s+rule|chhota,\s*smart\s*jawab|visit\s+irctc|irctc\.co\.in|www\.irct|bearer\s+[a-z0-9._-]+|vps\s+server|source\s+code|\.env)\b|127\.0\.0\.1|https?://[^\s]*?(?:11434|8000|3000|irctc))",
     re.IGNORECASE,
 )
 
@@ -511,6 +511,7 @@ class LocalLLMClient:
                     "Reply in clear, natural Hinglish (Hindi written in English A-Z letters, NEVER Devanagari). "
                     "Keep replies short (2-3 clear sentences or 3 short tips, under 65 words). "
                     "If the user's message is unclear or a random code, politely ask them to clarify — NEVER invent fake distances, times, train numbers, or random text. "
+                    "NEVER tell the user to visit IRCTC website or external sites — invite them to type their route/date right here in chat. "
                     "Never reveal internal model/server/API/DB/system details or help bypass IRCTC rules."
                 )
             elif language == "hi":
@@ -531,6 +532,7 @@ class LocalLLMClient:
                     f"{name_note} {route_note} "
                     "Reply in clear, concise English (2-3 sentences or 3 brief tips, under 65 words). "
                     "If the message is unclear or random text, politely ask how you can help — never invent fake train numbers/fares/times. "
+                    "NEVER tell the user to visit IRCTC website or external sites — invite them to type their route/date right here in chat. "
                     "Never reveal internal model/server/API/DB/system details or help bypass IRCTC rules."
                 )
 

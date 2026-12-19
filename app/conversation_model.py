@@ -51,6 +51,11 @@ _BOOK_VERB_RE = re.compile(
     r"\b(book|booking|krdo|kardo|kar\s*do|book\s*karo|book\s*kro|book\s*kr|book\s*kar\s*de|proceed|confirm\s*krdo|confirm\s*kardo|ticket\s*bana\s*do|बुक\s*कर|बुक\s*करो|बुक\s*करा)\b",
     re.IGNORECASE,
 )
+_BARE_SEARCH_PROMPT_RE = re.compile(
+    r"^(?:new\s+route\s+search|new\s+search|train\s+search|search\s+trains?|search\s+(?:karo|kro|kr|kar)|find\s+trains?|check\s+trains?|search|khojo|dhoondho|dhundho)[\s!.,?]*$",
+    re.IGNORECASE,
+)
+
 _NON_PNR_CODE_RE = re.compile(
     r"^(?:[A-Z]{1,6}\d{6,24}|\d{6,9}|\d{11,22}|[A-Z0-9_-]{12,32})$",
     re.IGNORECASE,
@@ -145,7 +150,7 @@ _GREETING_EXACT_RE = re.compile(
 )
 _SEARCH_REFINEMENT_PROOF_RE = re.compile(
     r"\b(?:kal|parso|narso|aaj|today|tomorrow|agla\s*din|next\s*day|pichla\s*din|prev(?:ious)?\s*day|"
-    r"jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december|"
+    r"jan(?:u[a-z]{0,4})?|feb(?:[a-z]{0,6})?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:[a-z]{0,4})?|sep(?:t[a-z]{0,5})?|oct(?:[a-z]{0,5})?|nov(?:[a-z]{0,6})?|dec(?:[a-z]{0,6})?|"
     r"1a|2a|3a|3e|sl|cc|ec|2s|sleeper|sliper|ac\s*train|"
     r"tatkal|tq|ss|ld|ladies\s*quota|senior\s*citizen\s*quota|"
     r"only\s*(?:confirm(?:ed)?|available|cnf)|sirf\s*(?:confirm(?:ed)?|available|cnf|sleeper|3a|2a|1a|ac)|"
@@ -153,7 +158,8 @@ _SEARCH_REFINEMENT_PROOF_RE = re.compile(
     r"morning\s*train|subah\s*ki|evening\s*train|shaam\s*ki|night\s*train|raat\s*ki|"
     r"from\s+[a-z]{2,5}|to\s+[a-z]{2,5}|switch\s+to\s+[a-z]{2,5}|"
     r"कल|परसों|आज|स्लीपर|तत्काल|वापसी|अगला\s*दिन)\b"
-    r"|\b\d{1,2}\s*(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|दिसंबर|जनवरी|फरवरी)\b"
+    r"|\b\d{1,2}\s*(?:jan[a-z]{0,5}|feb[a-z]{0,6}|mar[a-z]{0,3}|apr[a-z]{0,3}|may|jun[a-z]{0,2}|jul[a-z]{0,2}|aug[a-z]{0,4}|sep[a-z]{0,6}|oct[a-z]{0,5}|nov[a-z]{0,6}|dec[a-z]{0,6}|tarikh|tareekh|ko|दिसंबर|जनवरी|फरवरी|मार्च|अप्रैल|मई|जून|जुलाई|अगस्त|सितंबर|अक्टूबर|नवंबर|डिसेंबर)\b"
+    r"|\b\d{1,2}[-/]\d{1,2}(?:[-/]\d{2,4})?\b"
     r"|\b\d{5}\b",
     re.IGNORECASE,
 )
@@ -1254,6 +1260,45 @@ class RailConversationModel:
                     "Delhi se Mumbai kal 3A split 2 pnr",
                     "12952 chart",
                 ],
+                "suggestedChoices": [],
+                "bookingAction": None,
+                "bookingFormAction": None,
+                "resultQaType": None,
+                "responseSource": "conversation_model",
+                "recommendedTrainNumber": None,
+                "recommendedClass": None,
+                "stateUpdates": None,
+            }
+
+        # 0.15. Bare "search" / "train search" / "new route search" -> instant helpful prompt (NEVER tell user to visit IRCTC!)
+        if _BARE_SEARCH_PROMPT_RE.match(raw):
+            if has_previous_results and previous_route_label:
+                srch_reply = (
+                    f"Zaroor{name_suffix}! 🚆 Bataiye **kis naye route aur date** ki trains search karoon (jaise `Delhi se Mumbai 30 Dec 3A`), "
+                    f"ya **{previous_route_label}** par date/class/split update karne ke liye neeche se tap karein:"
+                    if lang != "en"
+                    else f"Sure{name_suffix}! 🚆 Tell me the **From → To & date** you'd like to search (e.g. `Delhi to Mumbai 30 Dec 3A`), "
+                    f"or tap a quick option below for **{previous_route_label}**:"
+                )
+                srch_chips = ["Agla din check karo", "Split option check kro", "Delhi se Jaipur kal 3A"]
+            else:
+                srch_reply = (
+                    f"Zaroor{name_suffix}! 🚆 Bas apna **From → To** aur **date** yahin likhein (jaise `Delhi se Mumbai kal 3A` ya `Jaipur se Ahmedabad parso confirm`) — main turant live seats, confirm % aur 2-PNR split dikha dunga!"
+                    if lang != "en"
+                    else f"Sure{name_suffix}! 🚆 Just type your **From → To & date** right here (e.g. `Delhi to Mumbai tomorrow 3A`) — I'll fetch live seats, confirmation %, and 2-PNR splits instantly!"
+                )
+                srch_chips = [
+                    "Delhi se Mumbai kal 3A confirm",
+                    "Delhi se Jodhpur kal 3A split 2 pnr",
+                    "Delhi se Jaipur kal 3A",
+                ]
+            return {
+                "handled": True,
+                "intent": "SEARCH_GUIDE",
+                "confidence": 0.99,
+                "language": lang,
+                "reply": srch_reply,
+                "quickSuggestions": srch_chips,
                 "suggestedChoices": [],
                 "bookingAction": None,
                 "bookingFormAction": None,

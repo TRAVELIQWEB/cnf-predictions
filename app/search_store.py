@@ -194,10 +194,18 @@ class SearchModelStore:
         if not from_code or not to_code:
             return False
 
-        # 2. Follow-up refinement on an already active route (e.g. "kal", "parso 3A", "split", "return")
+        # 2. Follow-up refinement on an already active route (e.g. "kal", "30 decemver dekho", "parso 3A", "split", "return")
         if previous_context:
-            prev_f = str(previous_context.get("fromStationCode") or "").strip().upper()
-            prev_t = str(previous_context.get("toStationCode") or "").strip().upper()
+            prev_f = str(
+                previous_context.get("fromStation")
+                or previous_context.get("fromStationCode")
+                or ""
+            ).strip().upper()
+            prev_t = str(
+                previous_context.get("toStation")
+                or previous_context.get("toStationCode")
+                or ""
+            ).strip().upper()
             if prev_f and prev_t and (
                 (from_code == prev_f and to_code == prev_t)
                 or (from_code == prev_t and to_code == prev_f)

@@ -450,6 +450,24 @@ def extract_date_from_prompt(
                 diff = 7
             return (today + timedelta(days=diff)).isoformat(), True
 
+    # 7. Day-only phrasing ("30 tarikh", "25 tareekh", "25 ko", "30 तारीख") -> resolve to upcoming day of current/next month
+    m_tarikh = re.search(r"\b(\d{1,2})\s*(?:tarikh|tareekh|ko|तारीख)\b", lower)
+    if m_tarikh:
+        day_i = int(m_tarikh.group(1))
+        if 1 <= day_i <= 31:
+            yr_i, mon_i = base.year, base.month
+            for _ in range(3):
+                try:
+                    cand = date(yr_i, mon_i, day_i)
+                    if cand >= today:
+                        return cand.isoformat(), True
+                except ValueError:
+                    pass
+                mon_i += 1
+                if mon_i > 12:
+                    mon_i = 1
+                    yr_i += 1
+
     return None, False
 
 
