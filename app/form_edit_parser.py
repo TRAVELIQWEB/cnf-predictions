@@ -3,8 +3,8 @@
 Cleanly parses messy Hinglish/Hindi/English edits while an Inline Expert Booking
 Form is open:
 - Splits multi-passenger phrases on 'and'/'aur'/'&'/'+'/','/newline/semicolon so
-  "Vivek Singh and Achal 21 M" ALWAYS becomes 2 separate passengers, NEVER one
-  merged name like "Vivek Singh And Achal".
+  "Amit Sharma and Rohit 28 M" ALWAYS becomes 2 separate passengers, NEVER one
+  merged name like "Amit Sharma And Rohit".
 - Enforces IRCTC's strict 16-character passenger name rule cleanly.
 - Uses LIVE `activeBookingContext` (passengers, mobile, boardingStation, lastError)
   so the AI always knows WHICH passengers are currently in the form, targets edits
@@ -190,7 +190,7 @@ def _parse_single_passenger_segment(segment: str) -> dict[str, Any] | None:
         berth = _BERTH_MAP.get(b_key, "")
         work = work[: b_m.start()] + " " + work[b_m.end() :]
 
-    # 2. Extract Labeled Name FIRST (e.g. "name achal singh age 21")
+    # 2. Extract Labeled Name FIRST (e.g. "name rohit verma age 28")
     name = ""
     n_m = _NAME_LABELED_RE.search(work)
     if n_m:
@@ -262,9 +262,9 @@ def _split_multi_passenger_chunks(work_for_pax: str) -> list[str]:
 
     Handles:
     - Newlines / semicolons
-    - Conjunctions ("Vivek Singh and Achal 21 M", "Rahul 28 M aur Priya 25 F", "Vivek & Achal")
+    - Conjunctions ("Amit Sharma and Rohit 28 M", "Rahul 28 M aur Priya 25 F", "Amit & Rohit")
     - Commas between people ("Rahul 28 M, Priya 25 F") WITHOUT breaking key-value single
-      person ("name: Achal Singh, age: 21, male")!
+      person ("name: Rohit Verma, age: 28, male")!
     """
     text = (work_for_pax or "").strip()
     if not text:
@@ -274,7 +274,7 @@ def _split_multi_passenger_chunks(work_for_pax: str) -> list[str]:
     base_parts = [c.strip() for c in re.split(r"[\n;]+", text) if c.strip()]
 
     # 2. Split each part on 'and' / 'aur' / '&' / '+' ONLY when BOTH sides carry a person name
-    #    (Never split "name Achal Singh and age 21" or "mobile ... and lower berth")
+    #    (Never split "name Rohit Verma and age 28" or "mobile ... and lower berth")
     expanded: list[str] = []
     conj_re = re.compile(r"\s+(?:and|aur)\s+|\s*[&+]\s*", re.IGNORECASE)
     for part in base_parts:
@@ -348,7 +348,7 @@ def _extract_multiple_remove_indices(lower: str, live_pax: list[dict[str, Any]])
     """Extract 1 or more 0-based passenger indices to remove:
     - 'remove passenger 2 and 3' / '2nd aur 3rd hata do' / 'pax 2, 3 delete karo'
     - 'third passenger hata do' / 'last passenger remove karo'
-    - 'Achal ko hata do' / 'remove Vivek' (matched against live_pax!)
+    - 'Rohit ko hata do' / 'remove Amit' (matched against live_pax!)
     """
     if not re.search(r"\b(remove|delete|hata|hatao|hatado|drop|nikal|nikalo)\b", lower):
         return []
@@ -368,7 +368,7 @@ def _extract_multiple_remove_indices(lower: str, live_pax: list[dict[str, Any]])
         if idx is not None and idx not in indices:
             indices.append(idx)
 
-    # Also match by passenger name against live form context ("Vivek ko hata do", "remove Achal")
+    # Also match by passenger name against live form context ("Amit ko hata do", "remove Rohit")
     if not indices and live_pax:
         for i, p in enumerate(live_pax):
             pname = str(p.get("name") or "").strip().lower()
@@ -388,7 +388,7 @@ def _match_existing_passenger_by_name(
     lower: str,
     live_pax: list[dict[str, Any]],
 ) -> int | None:
-    """If user refers to an existing passenger by name (e.g. 'Achal ka berth lower krdo',
+    """If user refers to an existing passenger by name (e.g. 'Rohit ka berth lower krdo',
     'Vivek ki age 25 krdo'), return that passenger's 0-based index."""
     if not live_pax:
         return None
@@ -442,7 +442,7 @@ def inspect_active_booking_issues(active_ctx: dict[str, Any] | None) -> list[str
     mobile = re.sub(r"\D", "", str(active_ctx.get("mobile") or ""))
 
     if not pax:
-        issues.append("Kam se kam 1 passenger add karna zaroori hai (e.g. `Achal Singh 21 M lower`).")
+        issues.append("Kam se kam 1 passenger add karna zaroori hai (e.g. `Rohit Verma 28 M lower`).")
     else:
         seen_keys: dict[str, int] = {}
         for idx, p in enumerate(pax, start=1):
@@ -716,7 +716,7 @@ def extract_active_booking_form_action(
     ):
         return "BOOKING_FORM_EDIT", {"type": "DEDUP_PASSENGERS"}
 
-    # 2c. Remove 1 or more passengers by index, ordinal, or name ("remove passenger 2 and 3", "2nd aur 3rd hata do", "Achal ko hata do")
+    # 2c. Remove 1 or more passengers by index, ordinal, or name ("remove passenger 2 and 3", "2nd aur 3rd hata do", "Rohit ko hata do")
     rem_indices = _extract_multiple_remove_indices(lower, live_pax)
     if rem_indices:
         if len(rem_indices) == 1:
@@ -828,15 +828,15 @@ def extract_active_booking_form_action(
                 parsed_passengers.append(p)
 
         # Shared trailing attributes inheritance for multi-person phrases like:
-        # "Vivek Singh and Achal 21 M" -> chunk 1 has name "Vivek Singh" (no age/gender),
-        # chunk 2 has name "Achal", age 21, gender M -> inherit shared age/gender ONLY when
+        # "Amit Sharma and Rohit 28 M" -> chunk 1 has name "Amit Sharma" (no age/gender),
+        # chunk 2 has name "Rohit", age 28, gender M -> inherit shared age/gender ONLY when
         # earlier chunks have a name and zero age/gender!
         if len(parsed_passengers) >= 2:
             tail_age = next((p["age"] for p in reversed(parsed_passengers) if p["age"] is not None), None)
             tail_gender = next((p["gender"] for p in reversed(parsed_passengers) if p["gender"]), "")
             tail_berth = next((p["berthPreference"] for p in reversed(parsed_passengers) if p["berthPreference"]), "")
             any_missing_age = any(p["name"] and p["age"] is None for p in parsed_passengers)
-            # Only share age if EXACTLY ONE chunk carried an age (e.g. "Vivek and Achal 21 M")
+            # Only share age if EXACTLY ONE chunk carried an age (e.g. "Amit and Rohit 28 M")
             ages_present = [p["age"] for p in parsed_passengers if p["age"] is not None]
             genders_present = [p["gender"] for p in parsed_passengers if p["gender"]]
             if any_missing_age and len(ages_present) == 1 and tail_age is not None:
@@ -871,7 +871,7 @@ def extract_active_booking_form_action(
 
     # 5. Build crisp, context-aware structured bookingFormAction!
     if parsed_passengers:
-        # 5a. Explicit full replace ("sirf Vivek 25 M aur Achal 21 M rakho", "only Achal Singh 21 M")
+        # 5a. Explicit full replace ("sirf Amit 30 M aur Rohit 28 M rakho", "only Rohit Verma 28 M")
         if is_explicit_replace and all(p["name"] for p in parsed_passengers):
             return "BOOKING_FORM_EDIT", {
                 "type": "REPLACE_PASSENGERS",
@@ -879,11 +879,11 @@ def extract_active_booking_form_action(
                 "updates": updates,
             }
 
-        # 5b. Context-aware target matching by existing passenger name ("Achal ka berth lower krdo", "Vivek ki age 26 krdo")
+        # 5b. Context-aware target matching by existing passenger name ("Rohit ka berth lower krdo", "Amit ki age 26 krdo")
         if len(parsed_passengers) == 1 and target_idx is None and not is_explicit_add and live_pax:
             matched_idx = _match_existing_passenger_by_name(lower, live_pax)
             if matched_idx is not None:
-                # If user wrote "Achal ka berth lower krdo", don't overwrite full name "Achal Singh" with short "Achal"
+                # If user wrote "Rohit ka berth lower krdo", don't overwrite full name "Rohit Verma" with short "Rohit"
                 existing_name = str(live_pax[matched_idx].get("name") or "")
                 cand_name = parsed_passengers[0]["name"]
                 if (
@@ -921,7 +921,7 @@ def extract_active_booking_form_action(
                 "updates": updates,
             }
 
-        # 5d. Smart deduping upsert ("Vivek Singh and Achal 21 M", "add passenger Rahul 28 M")
+        # 5d. Smart deduping upsert ("Amit Sharma and Rohit 28 M", "add passenger Rahul 28 M")
         return "BOOKING_FORM_EDIT", {
             "type": "UPSERT_PASSENGERS",
             "mode": "append" if is_explicit_add else "upsert_smart",

@@ -923,7 +923,7 @@ class RailConversationModel:
                         "confidence": 0.98,
                         "language": lang,
                         "reply": no_saved_reply,
-                        "quickSuggestions": ["name Achal Singh age 21 M lower", "Confirm"],
+                        "quickSuggestions": ["name Rohit Verma age 28 M lower", "Confirm"],
                         "suggestedChoices": [],
                         "bookingAction": None,
                         "bookingFormAction": None,
@@ -944,17 +944,17 @@ class RailConversationModel:
                 )
                 help_reply = (
                     f"{snap_block}Bataiye kya edit karna hai{name_suffix}? Seedha likhein:\n"
-                    "• **Replace / Set:** `sirf Vivek Singh 25 M aur Achal Singh 21 M rakho`\n"
+                    "• **Replace / Set:** `sirf Amit Sharma 30 M aur Rohit Verma 28 M rakho`\n"
                     f"{repeat_line}"
-                    "• **Specific Row Edit:** `passenger 2 ka naam Rahul krdo` ya `Achal ka berth lower krdo`\n"
+                    "• **Specific Row Edit:** `passenger 2 ka naam Rahul krdo` ya `Rohit ka berth lower krdo`\n"
                     "• **Remove / Dedup / Undo:** `passenger 3 hata do`, `duplicate hatao`, `undo`\n"
                     "• **Mobile / Boarding / Class:** `mobile 9876543210`, `boarding DLI`, `class 2A`, `no food`\n"
                     "Sab sahi ho to **`confirm`** likh dein!"
                     if lang != "en"
                     else f"{snap_block}Tell me what you'd like to update{name_suffix}:\n"
-                    "• **Replace / Add:** `only Vivek Singh 25 M and Achal Singh 21 M`\n"
+                    "• **Replace / Add:** `only Amit Sharma 30 M and Rohit Verma 28 M`\n"
                     f"{repeat_line}"
-                    "• **Edit Row:** `passenger 2 name Rahul` or `Achal berth lower`\n"
+                    "• **Edit Row:** `passenger 2 name Rahul` or `Rohit berth lower`\n"
                     "• **Remove / Dedup / Undo:** `remove passenger 3`, `remove duplicates`, `undo`\n"
                     "• **Fields:** `mobile 9876543210`, `boarding DLI`, `class 2A`, `no food`\n"
                     "Type **`confirm`** when ready!"
@@ -1886,13 +1886,13 @@ class RailConversationModel:
                 snap_block = f"{snapshot}\n\n" if snapshot else ""
                 reply = (
                     f"{snap_block}Zaroor{name_suffix}! Aap chat me seedha jo badalna hai wo likh dein — main booking form me turant update kar dunga:\n"
-                    "• **Passenger:** `name Achal Singh age 21 male lower` ya `passenger 1 ki age 25 krdo`\n"
+                    "• **Passenger:** `name Rohit Verma age 28 male lower` ya `passenger 1 ki age 25 krdo`\n"
                     "• **Remove / Dedup:** `passenger 3 hata do` ya `duplicate hatao`\n"
                     "• **Mobile / Boarding:** `mobile 9876543210` ya `boarding DLI`\n"
                     "• **Proceed:** Sab sahi hone par **`confirm`** likh dein!"
                     if lang != "en"
                     else f"{snap_block}Sure{name_suffix}! Just tell me what to update in the booking form:\n"
-                    "• **Passenger:** `name Achal Singh age 21 male lower` or `passenger 1 age 25`\n"
+                    "• **Passenger:** `name Rohit Verma age 28 male lower` or `passenger 1 age 25`\n"
                     "• **Remove / Dedup:** `remove passenger 3` or `remove duplicates`\n"
                     "• **Mobile / Boarding:** `mobile 9876543210` or `boarding DLI`\n"
                     "• **Proceed:** Type **`confirm`** whenever you're ready!"

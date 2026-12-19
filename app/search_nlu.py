@@ -548,7 +548,7 @@ def _parse_whatsapp_passenger_line(line: str) -> dict[str, Any] | None:
     - '1. Ramesh Kumar - 62 M (Lower)'
     - '2) Sunita Devi / 58 / F / LB'
     - '• Name: Rajesh Verma, Age: 45 yrs, Gender: Male, Berth: Side Lower'
-    - 'Mr. Achal Singh 21 M'
+    - 'Mr. Rohit Verma 28 M'
     """
     raw = (line or "").strip()
     if not raw or len(raw) < 4:
