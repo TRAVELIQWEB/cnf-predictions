@@ -47,6 +47,7 @@ _STOP_WORDS = frozenset(
         "dikhao", "dikha", "btao", "batao", "bata", "chahiye", "chaiye", "chahie", "mil", "milegi", "milne",
         "only", "sirf", "bas", "just", "and", "or", "ya", "aur", "with", "in", "on", "at", "of",
         "ki", "ke", "ka", "ko", "me", "mein", "mai", "par", "pe", "wali", "wala", "wale", "hai", "hain", "ho",
+        "raha", "rahi", "rahe", "rha", "rhi", "rhe", "bolu", "bolo", "karu", "krdo", "kardo", "kro", "kya", "bhai", "yaar", "sir", "bahut", "customer",
         "ट्रेन", "गाड़ी", "टिकट", "सीट", "चाहिए", "दिखाओ", "बताओ", "सिर्फ", "केवल", "और", "या",
         "की", "के", "का", "को", "में", "पर", "वाली", "वाला", "है", "हैं", "लिए", "जाने", "जाना",
         "from", "frm", "se", "to", "tak", "for", "से", "तक",
@@ -1047,6 +1048,19 @@ class RailSearchNLUModel:
         from_st, from_score, from_clean = self._resolve_span_smart(from_query)
         to_st, to_score, to_clean = self._resolve_span_smart(to_query)
 
+        # 1.2. Explicit single-side station switch ("from DLI", "to CSMT", "switch to NZM")
+        if previous_context and not (from_st and to_st):
+            m_sw_from = re.search(r"\b(?:from|frm)\s+([a-z]{2,5})\b", prompt_without_pax, re.IGNORECASE)
+            m_sw_to = re.search(r"\b(?:to|switch\s+to)\s+([a-z]{2,5})\b", prompt_without_pax, re.IGNORECASE)
+            if m_sw_from and not from_st:
+                st_f, sc_f = self.station_index.resolve_station(m_sw_from.group(1))
+                if st_f and sc_f >= 0.85:
+                    from_st, from_score, from_clean = st_f, sc_f, st_f.code
+            if m_sw_to and not to_st:
+                st_t, sc_t = self.station_index.resolve_station(m_sw_to.group(1))
+                if st_t and sc_t >= 0.85:
+                    to_st, to_score, to_clean = st_t, sc_t, st_t.code
+
         # 1.5. Strict Positive-Proof Check before inheriting previous_context route!
         # NEVER blindly copy old NDLS->JP route on unrelated chat ("hy", "hy hello", "wait 1 min", "ok")!
         prev_date_obj: date | None = None
@@ -1057,8 +1071,9 @@ class RailSearchNLUModel:
                 prev_date_obj = None
         parsed_date, date_explicit = extract_date_from_prompt(trimmed, now, prev_date_obj)
         classes_explicit = extract_classes_from_prompt(prompt_without_pax)
+        known_train_words = getattr(self, "known_train_words_", frozenset())
         has_train_no_or_name = bool(re.search(r"\b\d{5}\b", prompt_without_pax)) or (
-            self.train_index is not None and bool(self.train_index.match_prompt(prompt_without_pax))
+            bool(known_train_words) and any(t in known_train_words for t in low_tokens)
         )
         has_explicit_refinement_signal = bool(
             date_explicit
