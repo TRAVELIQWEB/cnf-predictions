@@ -590,6 +590,8 @@ def create_app(
         )
 
         def _event_gen():
+            # Flush SSE headers immediately so reverse proxies & Axios enter streaming mode at 0ms
+            yield ": open\n\n"
             parts: list[str] = []
             if llm_client is not None and llm_client.enabled:
                 for delta in llm_client.stream_casual_reply(

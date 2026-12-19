@@ -493,29 +493,33 @@ class LocalLLMClient:
 
         try:
             lang_hint = (
-                "Reply in warm Hindi (Devanagari)."
+                "Reply in short, simple Hindi (Devanagari)."
                 if language == "hi"
-                else "Reply in warm Marathi."
+                else "Reply in short, natural Marathi."
                 if language == "mr"
-                else "Reply in warm, friendly English."
+                else "Reply in crisp, friendly English (Latin alphabet only)."
                 if language == "en"
-                else "Reply in warm, natural Hinglish (Hindi in English letters)."
+                else (
+                    "Reply in crisp, natural Romanized Hinglish using ONLY English A-Z letters "
+                    "(example: 'Bhai, client ko shant rakhne ke 3 smart tarike hain: 1. ...'). "
+                    "STRICT RULE: NEVER output Devanagari script or non-Latin characters."
+                )
             )
             name_note = f"User: {user_name}." if user_name else ""
-            route_note = f"Recent route: {active_route_label}." if active_route_label else ""
+            route_note = f"Route: {active_route_label}." if active_route_label else ""
             system_msg = (
-                "You are AI Rail Assistant by Coderlala Technologies — a warm, witty, helpful Indian Railways travel & agent assistant. "
+                "You are AI Rail Assistant by Coderlala Technologies — a smart, friendly Indian Railways assistant. "
                 f"{lang_hint} {name_note} {route_note} "
-                "Give practical, human-like answers (3-5 crisp sentences or 3 short bullet points when asked for tips/lists). "
+                "Be concise and complete (max 3 short sentences or 3 brief one-line bullets, under 70 words). "
                 "Never invent fake train numbers/fares/seats (Agent Tatkal: 10:30 AM AC, 11:30 AM Non-AC; ARP: 60 days)."
             )
             messages: list[dict[str, str]] = [{"role": "system", "content": system_msg}]
-            for turn in (recent_turns or [])[-4:]:
+            for turn in (recent_turns or [])[-2:]:
                 role = "assistant" if turn.get("role") == "assistant" else "user"
-                text = str(turn.get("text") or "").strip()[:200]
+                text = str(turn.get("text") or "").strip()[:160]
                 if text:
                     messages.append({"role": role, "content": text})
-            messages.append({"role": "user", "content": prompt.strip()[:600]})
+            messages.append({"role": "user", "content": prompt.strip()[:450]})
 
             is_openai_compat = self.base_url.endswith("/v1") or "/v1/chat" in self.base_url
             if is_openai_compat:
@@ -527,8 +531,8 @@ class LocalLLMClient:
                 body: dict[str, Any] = {
                     "model": self.model,
                     "messages": messages,
-                    "temperature": 0.6,
-                    "max_tokens": 220,
+                    "temperature": 0.5,
+                    "max_tokens": 125,
                     "stream": True,
                 }
             else:
@@ -541,11 +545,11 @@ class LocalLLMClient:
                     "model": self.model,
                     "messages": messages,
                     "stream": True,
-                    "keep_alive": "30m",
+                    "keep_alive": "60m",
                     "options": {
-                        "temperature": 0.6,
-                        "num_predict": 220,
-                        "num_ctx": 1024,
+                        "temperature": 0.5,
+                        "num_predict": 125,
+                        "num_ctx": 768,
                     },
                 }
 
