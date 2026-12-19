@@ -29,7 +29,7 @@ except Exception:
 
 _DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
 _HINGLISH_MARKERS = re.compile(
-    r"\b(namaste|namaskar|kaise|kya|haal|bhai|yaar|shukriya|dhanyawad|krdo|kardo|karo|btao|batao|dikhao|chahiye|sabse|sasta|tez|wala|wali|pehli|dusri|teesri|kal|parso|aaj|se|tak|me|mein|kitne|baje|hota|hai|ho|karu|karna|mujhe|hum|aap|milte|alvida|kuch|bhi|samajh|nahi|nhi|theek|thik|mast|badhiya|bore|thak|ghumne|jaun|sunao|baan|haan|rehne|chhodo|kaam|rush)\b",
+    r"\b(namaste|namaskar|kaise|kaisa|kaisi|kya|haal|bhai|yaar|dost|shukriya|dhanyawad|krdo|kardo|karo|kro|kroge|karoge|chaloge|chloge|bataoge|btaoge|doge|dijiye|btao|batao|btana|batana|dikhao|chahiye|sabse|sasta|tez|wala|wali|pehli|dusri|teesri|kal|parso|aaj|se|tak|me|mein|kitne|baje|hota|hai|hain|ho|hun|hoon|tha|thi|karu|karna|mujhe|mere|mera|meri|hum|aap|tum|tumhara|tumhare|tere|tera|saath|sath|sth|milte|alvida|kuch|bhi|samajh|smjh|nahi|nhi|theek|thik|mast|badhiya|achha|acha|accha|bore|thak|ghumne|jaun|sunao|baan|haan|rehne|chhodo|kaam|rush|raha|rahi|rahe|kyu|kyun|kahan|kab|kaun|kon|koi|bhot|bahut|thoda|abhi|fir|phir|lekin|aur|apna|apne|apni|bilkul|zaroor|jarur|chalo|bolo|dekho|mann|man)\b",
     re.IGNORECASE,
 )
 _MARATHI_MARKERS = re.compile(

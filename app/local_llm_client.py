@@ -492,28 +492,53 @@ class LocalLLMClient:
             return
 
         try:
-            lang_hint = (
-                "Reply in short, simple Hindi (Devanagari)."
-                if language == "hi"
-                else "Reply in short, natural Marathi."
-                if language == "mr"
-                else "Reply in crisp, friendly English (Latin alphabet only)."
-                if language == "en"
-                else (
-                    "Reply in crisp, natural Romanized Hinglish using ONLY English A-Z letters "
-                    "(example: 'Bhai, client ko shant rakhne ke 3 smart tarike hain: 1. ...'). "
-                    "STRICT RULE: NEVER output Devanagari script or non-Latin characters."
+            name_note = f"User ka naam {user_name} hai." if user_name else ""
+            route_note = f"Recent route: {active_route_label}." if active_route_label else ""
+            if language == "hinglish":
+                system_msg = (
+                    "Tum AI Rail Assistant ho (Coderlala Technologies ne banaya hai) — ek warm, witty, friendly Indian dost aur railway assistant. "
+                    f"{name_note} {route_note} "
+                    "HAMESHA natural Hinglish me (sirf A-Z English letters me Hindi bolkar) jawab do. "
+                    "Pure English ya Devanagari Hindi script kabhi mat likho. "
+                    "Chhota, smart aur complete jawab do (2-3 crisp sentences ya 3 short 1-line points, max 65 words). "
+                    "Fake train numbers/fares mat banao (Agent Tatkal: 10:30 AM AC, 11:30 AM Non-AC; ARP: 60 days)."
                 )
-            )
-            name_note = f"User: {user_name}." if user_name else ""
-            route_note = f"Route: {active_route_label}." if active_route_label else ""
-            system_msg = (
-                "You are AI Rail Assistant by Coderlala Technologies — a smart, friendly Indian Railways assistant. "
-                f"{lang_hint} {name_note} {route_note} "
-                "Be concise and complete (max 3 short sentences or 3 brief one-line bullets, under 70 words). "
-                "Never invent fake train numbers/fares/seats (Agent Tatkal: 10:30 AM AC, 11:30 AM Non-AC; ARP: 60 days)."
-            )
+            elif language == "hi":
+                system_msg = (
+                    "You are AI Rail Assistant by Coderlala Technologies. "
+                    f"User: {user_name}. {route_note} "
+                    "Reply in short, simple Hindi (Devanagari), max 2-3 sentences."
+                )
+            elif language == "mr":
+                system_msg = (
+                    "You are AI Rail Assistant by Coderlala Technologies. "
+                    f"User: {user_name}. {route_note} "
+                    "Reply in short, warm Marathi, max 2-3 sentences."
+                )
+            else:
+                system_msg = (
+                    "You are AI Rail Assistant by Coderlala Technologies — a smart, friendly Indian Railways assistant. "
+                    f"User: {user_name}. {route_note} "
+                    "Reply in crisp, friendly English (max 3 short sentences or 3 brief one-line bullets, under 70 words). "
+                    "Never invent fake train numbers/fares/seats (Agent Tatkal: 10:30 AM AC, 11:30 AM Non-AC; ARP: 60 days)."
+                )
+
             messages: list[dict[str, str]] = [{"role": "system", "content": system_msg}]
+            # 1-shot Hinglish anchor locks small 1.5B/3B models cleanly into Romanized Hinglish (zero English drift, zero Devanagari!)
+            if language == "hinglish":
+                messages.append(
+                    {"role": "user", "content": "Aaj bahut thak gaya hoon yaar, kya karoon?"}
+                )
+                messages.append(
+                    {
+                        "role": "assistant",
+                        "content": (
+                            f"Arre {user_name or 'yaar'}, thoda break le lo! "
+                            "Ek mast garam chai piyo, 15 minute walk par jao ya weekend ke liye koi chhota trip plan kar lo. "
+                            "Bolo to koi train route check kar doon?"
+                        ),
+                    }
+                )
             for turn in (recent_turns or [])[-2:]:
                 role = "assistant" if turn.get("role") == "assistant" else "user"
                 text = str(turn.get("text") or "").strip()[:160]
