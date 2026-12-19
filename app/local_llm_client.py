@@ -487,44 +487,35 @@ class LocalLLMClient:
             return
         if self.tatkal_bypass and is_tatkal_rush_ist():
             return
-        if not self._sem.acquire(blocking=False):
+        if not self._sem.acquire(timeout=2.0):
+            logger.warning("Local LLM busy; skipping stream_casual_reply")
             return
 
         try:
             lang_hint = (
-                "Reply in warm, natural Hindi (Devanagari)."
+                "Reply in warm Hindi (Devanagari)."
                 if language == "hi"
-                else "Reply in warm, natural Marathi."
+                else "Reply in warm Marathi."
                 if language == "mr"
-                else "Reply in warm, friendly, concise English."
+                else "Reply in warm, friendly English."
                 if language == "en"
-                else "Reply in warm, friendly, natural Hinglish (Hindi written in English letters, like a helpful Indian friend)."
+                else "Reply in warm, natural Hinglish (Hindi in English letters)."
             )
-            name_note = (
-                f"The user's first name is {user_name}. Address them naturally when fitting."
-                if user_name
-                else ""
-            )
-            route_note = (
-                f"The user was recently viewing trains on route {active_route_label}, so keep that context in mind without falsely repeating train lists."
-                if active_route_label
-                else ""
-            )
+            name_note = f"User: {user_name}." if user_name else ""
+            route_note = f"Recent route: {active_route_label}." if active_route_label else ""
             system_msg = (
-                "You are a warm, witty, friendly Indian Railways AI Travel Assistant built by Coderlala Technologies. "
+                "You are AI Rail Assistant by Coderlala Technologies — a warm, witty, helpful Indian Railways travel & agent assistant. "
                 f"{lang_hint} {name_note} {route_note} "
-                "Keep replies short (2-3 sentences max), human-like, engaging, and conversational. "
-                "NEVER invent fake train numbers, fake fares, fake seat availability, or wrong IRCTC rules "
-                "(IRCTC Authorized Agent Tatkal opens at 10:30 AM AC / 11:30 AM Non-AC; ARP is 60 days). "
-                "If the user wants to search trains, gently invite them to share From -> To & date."
+                "Give practical, human-like answers (3-5 crisp sentences or 3 short bullet points when asked for tips/lists). "
+                "Never invent fake train numbers/fares/seats (Agent Tatkal: 10:30 AM AC, 11:30 AM Non-AC; ARP: 60 days)."
             )
             messages: list[dict[str, str]] = [{"role": "system", "content": system_msg}]
-            for turn in (recent_turns or [])[-6:]:
+            for turn in (recent_turns or [])[-4:]:
                 role = "assistant" if turn.get("role") == "assistant" else "user"
-                text = str(turn.get("text") or "").strip()[:300]
+                text = str(turn.get("text") or "").strip()[:200]
                 if text:
                     messages.append({"role": role, "content": text})
-            messages.append({"role": "user", "content": prompt.strip()[:500]})
+            messages.append({"role": "user", "content": prompt.strip()[:600]})
 
             is_openai_compat = self.base_url.endswith("/v1") or "/v1/chat" in self.base_url
             if is_openai_compat:
@@ -537,7 +528,7 @@ class LocalLLMClient:
                     "model": self.model,
                     "messages": messages,
                     "temperature": 0.6,
-                    "max_tokens": 140,
+                    "max_tokens": 220,
                     "stream": True,
                 }
             else:
@@ -553,8 +544,8 @@ class LocalLLMClient:
                     "keep_alive": "30m",
                     "options": {
                         "temperature": 0.6,
-                        "num_predict": 140,
-                        "num_ctx": 1536,
+                        "num_predict": 220,
+                        "num_ctx": 1024,
                     },
                 }
 
@@ -564,7 +555,7 @@ class LocalLLMClient:
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            stream_timeout = max(self.timeout_seconds, 6.0)
+            stream_timeout = max(self.timeout_seconds, 20.0)
             total_chars = 0
             in_think = False
             with urllib.request.urlopen(req, timeout=stream_timeout) as resp:
@@ -572,6 +563,7 @@ class LocalLLMClient:
                     line = raw_line.decode("utf-8", errors="replace").strip()
                     if not line:
                         continue
+                    is_done = False
                     if is_openai_compat:
                         if not line.startswith("data:"):
                             continue
@@ -620,12 +612,12 @@ class LocalLLMClient:
                                 cursor = cursor[start_idx + len("<think>") :]
                     if cleaned:
                         total_chars += len(cleaned)
-                        if total_chars > 750:
+                        if total_chars > 1200:
                             break
                         yield cleaned
                     if not is_openai_compat and is_done:
                         break
         except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
-            logger.debug("Local LLM stream ended/skipped (%s)", exc)
+            logger.warning("Local LLM stream ended/failed (%s): %s", type(exc).__name__, exc)
         finally:
             self._sem.release()

@@ -60,7 +60,7 @@ _SEARCH_REFINEMENT_PROOF_RE = re.compile(
     r"jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december|"
     r"1a|2a|3a|3e|sl|cc|ec|2s|sleeper|sliper|ac\s*train|"
     r"tatkal|tq|ss|ld|ladies\s*quota|senior\s*citizen\s*quota|"
-    r"only\s*(?:confirmed|available|cnf)|sirf\s*(?:confirm|available|cnf|sleeper|3a|2a|1a|ac)|"
+    r"only\s*(?:confirm(?:ed)?|available|cnf)|sirf\s*(?:confirm(?:ed)?|available|cnf|sleeper|3a|2a|1a|ac)|"
     r"all\s*trains?|sabhi\s*trains?|return|wapsi|vaapsi|reverse|"
     r"morning\s*train|subah\s*ki|evening\s*train|shaam\s*ki|night\s*train|raat\s*ki|"
     r"from\s+[a-z]{2,5}|to\s+[a-z]{2,5}|switch\s+to\s+[a-z]{2,5}|"
@@ -84,8 +84,22 @@ def _has_positive_search_proof(raw: str, has_previous_results: bool) -> bool:
         return True
     if _SPLIT_ACTION_RE.search(raw) and not _SPLIT_FAQ_QUESTION_RE.search(raw):
         return True
-    if has_previous_results and _SEARCH_REFINEMENT_PROOF_RE.search(raw) and not _FAQ_OR_RULE_QUESTION_RE.search(raw) and not _ADVISORY_QUESTION_RE.search(raw):
-        return True
+    if (
+        has_previous_results
+        and _SEARCH_REFINEMENT_PROOF_RE.search(raw)
+        and not _FAQ_OR_RULE_QUESTION_RE.search(raw)
+        and not _ADVISORY_QUESTION_RE.search(raw)
+    ):
+        # Short direct refinements ("kal", "parso 3A", "aaj check karo", "only confirm") pass immediately;
+        # Long multi-clause sentences (>8 words) only count as search refinements if they explicitly ask to
+        # check/filter trains/seats/classes (so casual "Yaar aaj office me kaafi stress ho gaya..." NEVER re-searches!).
+        words = raw.split()
+        if len(words) <= 8 or re.search(
+            r"\b(?:train|trains|seat|seats|ticket|tickets|tatkal|quota|sleeper|1a|2a|3a|3e|sl|cc|ec|2s|confirm\s+check|check\s+kar|dikha|dekho|filter|return|wapsi)\b",
+            raw,
+            re.IGNORECASE,
+        ):
+            return True
     # Direct 5-digit train number or explicit "train" + city/date query
     if re.search(r"\b\d{5}\b", raw) and not _ADVISORY_QUESTION_RE.search(raw) and not _FAQ_OR_RULE_QUESTION_RE.search(raw):
         return True
@@ -1844,12 +1858,32 @@ class RailConversationModel:
             quick_suggestions = ["Delhi se Jodhpur kal 3A split 2 pnr", "Delhi se Mumbai kal 3A split"]
 
         else:
-            # 10% Complex Context Fallback: Try Local Qwen2.5-3B JSON Context Resolver FIRST
-            # when active booking form OR search results exist (Tatkal rush auto-bypasses cleanly!)
+            # 10% Complex Context Fallback: Try Local Qwen2.5-3B JSON Context Resolver ONLY when
+            # (a) an active booking form is open, OR
+            # (b) search results exist AND the prompt actually looks like a booking/form/selection command.
+            # Otherwise skip JSON resolver (0ms wasted!) so casual/long questions stream straight via /v1/chat/llm-stream!
             intent = "OFF_TOPIC_UNKNOWN"
             llm_enabled = (
                 local_llm_client is not None
                 and getattr(local_llm_client, "enabled", False)
+            )
+            has_open_form = bool(
+                active_booking_context and active_booking_context.get("trainNumber")
+            )
+            looks_like_action_on_results = bool(
+                search_context
+                and len(raw) <= 95
+                and not re.search(r"\b(?:batao|bataiye|tips|tarike|kaise|kyun|kaunse|suggest|idea|plan)\b|\?", raw, re.IGNORECASE)
+                and re.search(
+                    r"\b(?:book\s+(?:kar|kr|this|that|first|second|third|\d{5})|open\s+(?:form|modal|booking)|select\s+train|\d{5})\b",
+                    raw,
+                    re.IGNORECASE,
+                )
+            )
+            should_try_json_resolver = bool(
+                llm_enabled
+                and (has_open_form or looks_like_action_on_results)
+                and hasattr(local_llm_client, "resolve_complex_context_json")
             )
             complex_res = (
                 local_llm_client.resolve_complex_context_json(
@@ -1861,9 +1895,7 @@ class RailConversationModel:
                     search_context=search_context,
                     user_context=u_ctx,
                 )
-                if llm_enabled
-                and (active_booking_context or search_context)
-                and hasattr(local_llm_client, "resolve_complex_context_json")
+                if should_try_json_resolver
                 else None
             )
             if complex_res:
