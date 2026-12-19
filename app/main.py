@@ -1,4 +1,5 @@
 import hmac
+import json
 import logging
 import os
 import time
@@ -13,6 +14,7 @@ os.environ.setdefault("MKL_NUM_THREADS", "1")
 
 import pandas as pd
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
+from fastapi.responses import StreamingResponse
 
 from app.config import (
     API_KEY,
@@ -44,6 +46,7 @@ from app.schemas import (
     ChatConverseResponse,
     ChatDispatchRequest,
     ChatDispatchResponse,
+    ChatLlmStreamRequest,
     ChatModelInfoResponse,
     ModelInfoResponse,
     ModelReloadResponse,
@@ -517,6 +520,7 @@ def create_app(
             active_booking_context=payload.activeBookingContext,
             user_context=payload.userContext,
             local_llm_client=llm_client,
+            allow_llm_stream=payload.allowLlmStream,
         )
         return ChatConverseResponse(**res)
 
@@ -551,6 +555,7 @@ def create_app(
             active_booking_context=payload.activeBookingContext,
             user_context=payload.userContext,
             local_llm_client=llm_client,
+            allow_llm_stream=payload.allowLlmStream,
         )
         parsed_search: dict[str, Any] | None = None
         if not res.get("handled"):
@@ -569,6 +574,43 @@ def create_app(
                     corridor_hub_limit=payload.corridorHubLimit,
                 )
         return ChatDispatchResponse(**res, parsedSearch=parsed_search)
+
+    @application.post(
+        "/v1/chat/llm-stream",
+        tags=["chat"],
+        dependencies=[Depends(require_api_key)],
+    )
+    def chat_llm_stream(
+        payload: ChatLlmStreamRequest,
+        request: Request,
+    ) -> StreamingResponse:
+        """Streams real token-by-token deltas from local Ollama Qwen2.5-3B (`stream: true`)."""
+        llm_client: LocalLLMClient | None = getattr(
+            request.app.state, "local_llm_client", None
+        )
+
+        def _event_gen():
+            parts: list[str] = []
+            if llm_client is not None and llm_client.enabled:
+                for delta in llm_client.stream_casual_reply(
+                    prompt=payload.prompt,
+                    user_name=payload.userName or "",
+                    language=payload.language or "hinglish",
+                    recent_turns=[t.model_dump() for t in payload.recentTurns],
+                    active_route_label=payload.previousRouteLabel,
+                ):
+                    parts.append(delta)
+                    yield f"event: token\ndata: {json.dumps({'delta': delta}, ensure_ascii=False)}\n\n"
+            yield f"event: done\ndata: {json.dumps({'reply': ''.join(parts).strip()}, ensure_ascii=False)}\n\n"
+
+        return StreamingResponse(
+            _event_gen(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache, no-transform",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     return application
 

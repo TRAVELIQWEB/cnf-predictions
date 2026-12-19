@@ -84,6 +84,7 @@ class ConversationModelStore:
         active_booking_context: dict[str, Any] | None = None,
         user_context: dict[str, Any] | None = None,
         local_llm_client: Any = None,
+        allow_llm_stream: bool = False,
     ) -> dict[str, Any]:
         with self._lock:
             model = self._model
@@ -99,4 +100,5 @@ class ConversationModelStore:
             active_booking_context=active_booking_context,
             user_context=user_context,
             local_llm_client=local_llm_client,
+            allow_llm_stream=allow_llm_stream,
         )

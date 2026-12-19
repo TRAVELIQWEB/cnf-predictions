@@ -677,6 +677,7 @@ class RailConversationModel:
         active_booking_context: dict[str, Any] | None = None,
         user_context: dict[str, Any] | None = None,
         local_llm_client: Any = None,
+        allow_llm_stream: bool = False,
     ) -> dict[str, Any]:
         raw = (prompt or "").strip()
         turns = recent_turns or []
@@ -1877,70 +1878,84 @@ class RailConversationModel:
                     else ["Delhi se Jodhpur kal SL 3A", "Book"]
                 )
             else:
-                llm_reply = (
-                    local_llm_client.generate_casual_reply(
-                        prompt=raw,
-                        user_name=name,
-                        language=lang,
-                        recent_turns=turns,
-                        active_route_label=previous_route_label,
+                if allow_llm_stream and llm_enabled and hasattr(local_llm_client, "stream_casual_reply"):
+                    # Signal SSE gateway (`rail-apis /prompt/stream`) to stream real Ollama tokens live!
+                    reply = (
+                        f"Samajh nahi aaya{name_suffix} 😊 — kya aap **{previous_route_label}** par koi change dekhna chahte hain, ya koi aur sawaal hai?"
+                        if has_previous_results and previous_route_label
+                        else f"Sorry{name_suffix}, ye prompt mujhe clearly samajh nahi aaya 😊"
                     )
-                    if llm_enabled
-                    else None
-                )
-                if llm_reply:
-                    reply = llm_reply
-                    response_source = "local_llm"
+                    response_source = "local_llm_stream_pending"
                     quick_suggestions = (
                         ["Agla din check karo", "Split option check kro", "Book"]
                         if has_previous_results
-                        else [
-                            "Delhi se Jodhpur kal SL 3A",
-                            "Weekend trip suggest karo",
-                            "Ek railway joke sunao",
-                        ]
+                        else ["Delhi se Jaipur kal 3A", "Weekend trip suggest karo", "Ek railway joke sunao"]
                     )
                 else:
-                    if has_previous_results and previous_route_label:
-                        if lang == "en":
+                    llm_reply = (
+                        local_llm_client.generate_casual_reply(
+                            prompt=raw,
+                            user_name=name,
+                            language=lang,
+                            recent_turns=turns,
+                            active_route_label=previous_route_label,
+                        )
+                        if llm_enabled
+                        else None
+                    )
+                    if llm_reply:
+                        reply = llm_reply
+                        response_source = "local_llm"
+                        quick_suggestions = (
+                            ["Agla din check karo", "Split option check kro", "Book"]
+                            if has_previous_results
+                            else [
+                                "Delhi se Jodhpur kal SL 3A",
+                                "Weekend trip suggest karo",
+                                "Ek railway joke sunao",
+                            ]
+                        )
+                    else:
+                        if has_previous_results and previous_route_label:
+                            if lang == "en":
+                                reply = (
+                                    f"Got it{name_suffix} 😊 I didn't quite catch that as a train filter — "
+                                    f"do you want to update **{previous_route_label}** (like `next day`, `split`, `tatkal`, `book`), or ask something else?"
+                                )
+                            else:
+                                reply = (
+                                    f"Samajh nahi aaya{name_suffix} 😊 — kya aap **{previous_route_label}** par koi change dekhna chahte hain "
+                                    f"(jaise `agla din`, `split`, `tatkal`, `book`), ya koi aur sawaal hai?"
+                                )
+                            quick_suggestions = [
+                                "Agla din check karo",
+                                "Split option check kro",
+                                "Book",
+                                "Sabse fast train kaunsi hai?",
+                            ]
+                        elif lang == "hi":
                             reply = (
-                                f"Got it{name_suffix} 😊 I didn't quite catch that as a train filter — "
-                                f"do you want to update **{previous_route_label}** (like `next day`, `split`, `tatkal`, `book`), or ask something else?"
+                                f"माफ़ कीजिए{name_suffix}, मैं आपका यह सवाल पूरी तरह समझ नहीं पाया 😊 "
+                                "मैं आपका **Indian Railways AI Assistant** हूँ — नीचे दिए गए विकल्पों में से चुनें कि आप क्या पूछना चाहते हैं:"
+                            )
+                        elif lang == "en":
+                            reply = (
+                                f"Hmm{name_suffix}, I didn't quite catch that 😊 "
+                                "I'm your **Indian Railways AI Assistant** — pick one of these options or tell me what's on your mind:"
                             )
                         else:
                             reply = (
-                                f"Samajh nahi aaya{name_suffix} 😊 — kya aap **{previous_route_label}** par koi change dekhna chahte hain "
-                                f"(jaise `agla din`, `split`, `tatkal`, `book`), ya koi aur sawaal hai?"
+                                f"Sorry{name_suffix}, ye prompt mujhe clearly samajh nahi aaya 😊 "
+                                "Main aapka **Indian Railways AI Assistant** hoon — neeche diye gaye options me se choose karein ki aap kya puchna chahte hain:"
                             )
-                        quick_suggestions = [
-                            "Agla din check karo",
-                            "Split option check kro",
-                            "Book",
-                            "Sabse fast train kaunsi hai?",
-                        ]
-                    elif lang == "hi":
-                        reply = (
-                            f"माफ़ कीजिए{name_suffix}, मैं आपका यह सवाल पूरी तरह समझ नहीं पाया 😊 "
-                            "मैं आपका **Indian Railways AI Assistant** हूँ — नीचे दिए गए विकल्पों में से चुनें कि आप क्या पूछना चाहते हैं:"
-                        )
-                    elif lang == "en":
-                        reply = (
-                            f"Hmm{name_suffix}, I didn't quite catch that 😊 "
-                            "I'm your **Indian Railways AI Assistant** — pick one of these options or tell me what's on your mind:"
-                        )
-                    else:
-                        reply = (
-                            f"Sorry{name_suffix}, ye prompt mujhe clearly samajh nahi aaya 😊 "
-                            "Main aapka **Indian Railways AI Assistant** hoon — neeche diye gaye options me se choose karein ki aap kya puchna chahte hain:"
-                        )
-                    if not (has_previous_results and previous_route_label):
-                        suggested_choices = build_default_choices(lang)
-                        quick_suggestions = [
-                            "Delhi se Jodhpur kal SL 3A",
-                            "Weekend trip suggest karo",
-                            "12952 chart",
-                            "Agent ke liye tatkal kab khulta hai?",
-                        ]
+                        if not (has_previous_results and previous_route_label):
+                            suggested_choices = build_default_choices(lang)
+                            quick_suggestions = [
+                                "Delhi se Jodhpur kal SL 3A",
+                                "Weekend trip suggest karo",
+                                "12952 chart",
+                                "Agent ke liye tatkal kab khulta hai?",
+                            ]
 
         computed_state_updates: dict[str, Any] = {}
         if intent == "BOOK_CLARIFY_TRAIN":

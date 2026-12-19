@@ -318,10 +318,21 @@ class ChatDispatchRequest(ChatConverseRequest):
     nearbyRadiusKm: Annotated[float, Field(ge=5.0, le=200.0)] = 65.0
     nearbyLimit: Annotated[int, Field(ge=0, le=10)] = 5
     corridorHubLimit: Annotated[int, Field(ge=0, le=6)] = 3
+    allowLlmStream: bool = False
 
 
 class ChatDispatchResponse(ChatConverseResponse):
     parsedSearch: dict[str, Any] | None = None
+
+
+class ChatLlmStreamRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    prompt: Annotated[str, Field(min_length=1, max_length=1500)]
+    userName: str | None = None
+    language: str = "hinglish"
+    previousRouteLabel: str | None = None
+    recentTurns: list[ChatTurnItem] = Field(default_factory=list)
 
 
 class ChatModelInfoResponse(BaseModel):

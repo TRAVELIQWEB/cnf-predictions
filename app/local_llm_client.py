@@ -7,7 +7,7 @@ import threading
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Iterator
 
 from app.form_edit_parser import enforce_irctc_name_limit
 
@@ -471,3 +471,150 @@ class LocalLLMClient:
         if not content or len(content) < 4:
             return None
         return content[:700] or None
+
+    def stream_casual_reply(
+        self,
+        *,
+        prompt: str,
+        user_name: str = "",
+        language: str = "hinglish",
+        recent_turns: list[dict[str, Any]] | None = None,
+        active_route_label: str | None = None,
+    ) -> Iterator[str]:
+        """True token-by-token streaming from local Ollama (`stream: true`) or OpenAI-compatible server.
+        Yields clean text deltas as soon as Qwen2.5-3B generates them (~0.3s TTFT)."""
+        if not self.enabled:
+            return
+        if self.tatkal_bypass and is_tatkal_rush_ist():
+            return
+        if not self._sem.acquire(blocking=False):
+            return
+
+        try:
+            lang_hint = (
+                "Reply in warm, natural Hindi (Devanagari)."
+                if language == "hi"
+                else "Reply in warm, natural Marathi."
+                if language == "mr"
+                else "Reply in warm, friendly, concise English."
+                if language == "en"
+                else "Reply in warm, friendly, natural Hinglish (Hindi written in English letters, like a helpful Indian friend)."
+            )
+            name_note = (
+                f"The user's first name is {user_name}. Address them naturally when fitting."
+                if user_name
+                else ""
+            )
+            route_note = (
+                f"The user was recently viewing trains on route {active_route_label}, so keep that context in mind without falsely repeating train lists."
+                if active_route_label
+                else ""
+            )
+            system_msg = (
+                "You are a warm, witty, friendly Indian Railways AI Travel Assistant built by Coderlala Technologies. "
+                f"{lang_hint} {name_note} {route_note} "
+                "Keep replies short (2-3 sentences max), human-like, engaging, and conversational. "
+                "NEVER invent fake train numbers, fake fares, fake seat availability, or wrong IRCTC rules "
+                "(IRCTC Authorized Agent Tatkal opens at 10:30 AM AC / 11:30 AM Non-AC; ARP is 60 days). "
+                "If the user wants to search trains, gently invite them to share From -> To & date."
+            )
+            messages: list[dict[str, str]] = [{"role": "system", "content": system_msg}]
+            for turn in (recent_turns or [])[-6:]:
+                role = "assistant" if turn.get("role") == "assistant" else "user"
+                text = str(turn.get("text") or "").strip()[:300]
+                if text:
+                    messages.append({"role": role, "content": text})
+            messages.append({"role": "user", "content": prompt.strip()[:500]})
+
+            is_openai_compat = self.base_url.endswith("/v1") or "/v1/chat" in self.base_url
+            if is_openai_compat:
+                url = (
+                    self.base_url
+                    if self.base_url.endswith("/chat/completions")
+                    else f"{self.base_url}/chat/completions"
+                )
+                body: dict[str, Any] = {
+                    "model": self.model,
+                    "messages": messages,
+                    "temperature": 0.6,
+                    "max_tokens": 140,
+                    "stream": True,
+                }
+            else:
+                url = (
+                    self.base_url
+                    if self.base_url.endswith("/api/chat")
+                    else f"{self.base_url}/api/chat"
+                )
+                body = {
+                    "model": self.model,
+                    "messages": messages,
+                    "stream": True,
+                    "keep_alive": "30m",
+                    "options": {
+                        "temperature": 0.6,
+                        "num_predict": 140,
+                        "num_ctx": 1536,
+                    },
+                }
+
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            stream_timeout = max(self.timeout_seconds, 6.0)
+            total_chars = 0
+            in_think = False
+            with urllib.request.urlopen(req, timeout=stream_timeout) as resp:
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if not line:
+                        continue
+                    if is_openai_compat:
+                        if not line.startswith("data:"):
+                            continue
+                        payload_str = line[5:].strip()
+                        if payload_str == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(payload_str)
+                            delta = str(
+                                ((chunk.get("choices") or [{}])[0].get("delta") or {}).get("content")
+                                or ""
+                            )
+                        except ValueError:
+                            continue
+                    else:
+                        try:
+                            chunk = json.loads(line)
+                        except ValueError:
+                            continue
+                        delta = str((chunk.get("message") or {}).get("content") or "")
+                        if chunk.get("done"):
+                            if delta:
+                                yield delta
+                            break
+
+                    if not delta:
+                        continue
+                    # Suppress optional <think>...</think> blocks cleanly
+                    if "<think>" in delta:
+                        in_think = True
+                        delta = delta.split("<think>", 1)[0]
+                    if in_think:
+                        if "</think>" in delta:
+                            in_think = False
+                            delta = delta.split("</think>", 1)[-1]
+                        else:
+                            continue
+                    if delta:
+                        total_chars += len(delta)
+                        if total_chars > 750:
+                            break
+                        yield delta
+        except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
+            logger.debug("Local LLM stream ended/skipped (%s)", exc)
+        finally:
+            self._sem.release()
