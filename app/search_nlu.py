@@ -13,6 +13,14 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import FeatureUnion
 
+from app.messy_normalizer import (
+    extract_bare_sms_station_pair,
+    extract_fallback_train_numbers,
+    extract_flexible_date_plan,
+    extract_story_reversed_route,
+    extract_story_senior_hint,
+    normalize_messy_rail_prompt,
+)
 from app.portable_nlp import (
     PortableDictVectorizer,
     PortableLinearClassifier,
@@ -475,9 +483,10 @@ def extract_exclude_train_hints(prompt: str) -> list[str]:
         ):
             if cat not in excluded:
                 excluded.append(cat)
-    # Also support excluding explicit 5-digit train numbers ("without 12952", "12952 chhod kar")
+    # Also support excluding explicit 5-digit train numbers ("without 12952", "12952 chhod kar", "12952 nahi chahiye")
+    # Never match conditional availability phrases like "12952 nahi mili to 12954"!
     for m_ex in re.finditer(
-        r"(?:\b(?:without|except|no|avoid|skip)\s+(\d{5})\b|\b(\d{5})\s+(?:chhod\s*kar|chod\s*kar|chhodke|mat\s+dikha\w*|nahi)\b)",
+        r"(?:\b(?:without|except|no|avoid|skip)\s+(\d{5})\b|\b(\d{5})\s+(?:chhod\s*kar|chod\s*kar|chhodke|mat\s+dikha\w*|nahi\s+(?:chahiye|dikha\w*|lena|book))\b)",
         low,
     ):
         tno = m_ex.group(1) or m_ex.group(2)
@@ -1227,9 +1236,11 @@ class RailSearchNLUModel:
         tomorrow_iso = (now.date() + timedelta(days=1)).isoformat()
 
         trimmed = prompt.strip()
+        # 0. Pre-normalize ultra-messy Indian SMS shorthand, vowel-dropped cities/trains & glued tokens
+        clean_prompt = normalize_messy_rail_prompt(trimmed)
         # Extract passengers & contact PII first so names/berths (e.g. "Sharma", "SL") never pollute route/train/class parsing
         passengers, customer_mobile, customer_email, prompt_without_pax = (
-            extract_passengers_and_contact(trimmed)
+            extract_passengers_and_contact(clean_prompt)
         )
         norm_prompt = normalize_text(prompt_without_pax)
         language = detect_prompt_language(trimmed)
@@ -1241,6 +1252,21 @@ class RailSearchNLUModel:
         from_query, to_query, slot_conf = self._extract_from_to_spans(tokens, tags, tag_confs)
         from_st, from_score, from_clean = self._resolve_span_smart(from_query)
         to_st, to_score, to_clean = self._resolve_span_smart(to_query)
+
+        # 1.1. Story-style reversed Hindi route ("mere mama ... unhe varanasi bhejna h patna se", "jaipur jana hai delhi se")
+        rev_from, rev_to = extract_story_reversed_route(prompt_without_pax, self.station_index)
+        if rev_from and rev_to:
+            from_st, from_score, from_clean = rev_from, 0.96, rev_from.code
+            to_st, to_score, to_clean = rev_to, 0.96, rev_to.code
+            from_query, to_query, slot_conf = rev_from.full_name, rev_to.full_name, 0.95
+
+        # 1.15. Bare 2-station SMS pair without connector ("dli jpr 3ac kl", "NDLS MMCT kal")
+        if not (from_st and to_st):
+            bare_from, bare_to = extract_bare_sms_station_pair(prompt_without_pax, self.station_index)
+            if bare_from and bare_to:
+                from_st, from_score, from_clean = bare_from, 0.95, bare_from.code
+                to_st, to_score, to_clean = bare_to, 0.95, bare_to.code
+                from_query, to_query, slot_conf = bare_from.full_name, bare_to.full_name, 0.92
 
         # 1.2. Explicit single-side station switch ("from DLI", "to CSMT", "switch to NZM")
         if previous_context and not (from_st and to_st):
@@ -1263,7 +1289,7 @@ class RailSearchNLUModel:
                 prev_date_obj = date.fromisoformat(str(previous_context["journeyDate"]))
             except ValueError:
                 prev_date_obj = None
-        parsed_date, date_explicit = extract_date_from_prompt(trimmed, now, prev_date_obj)
+        parsed_date, date_explicit = extract_date_from_prompt(clean_prompt, now, prev_date_obj)
         classes_explicit = extract_classes_from_prompt(prompt_without_pax)
         known_train_words = getattr(self, "known_train_words_", frozenset())
         has_train_no_or_name = bool(re.search(r"\b\d{5}\b", prompt_without_pax)) or (
@@ -1318,7 +1344,7 @@ class RailSearchNLUModel:
                     from_score = 0.95
                     slot_conf = max(slot_conf, 0.90)
 
-        # 2. Date extraction
+        # 2. Date extraction + Multi-Date Flexible Window Planner ("next week kisi bhi din", "is weekend", "kal ya parso", "25 se 29 dec")
         journey_date = parsed_date or (
             str(previous_context["journeyDate"])
             if previous_context and previous_context.get("journeyDate") and not from_query and not to_query
@@ -1326,6 +1352,12 @@ class RailSearchNLUModel:
         )
         if journey_date < today_iso:
             journey_date = today_iso
+        date_mode, candidate_dates = extract_flexible_date_plan(prompt_without_pax, now.date(), journey_date)
+        if date_mode != "EXACT" and candidate_dates:
+            journey_date = candidate_dates[0]
+            date_explicit = True
+        elif not candidate_dates:
+            candidate_dates = [journey_date]
 
         # 3. Classes (using prompt_without_pax so Side Lower berth "SL" isn't mistaken for Sleeper class)
         classes = classes_explicit
@@ -1486,9 +1518,13 @@ class RailSearchNLUModel:
                 train_name_hint = cat_hint
                 matched_train_name = cat_hint.title()
 
-        # 4.5. Multi-Parameter Advanced Constraints (maxFare, exact departure clock window, excludeTrainHints)
+        # 4.5. Multi-Parameter Advanced Constraints (maxFare, exact departure clock window, excludeTrainHints, fallback trains, senior story cue)
         max_fare = extract_max_fare(prompt_without_pax)
         dep_after_min, dep_before_min = extract_departure_time_window(prompt_without_pax)
+        if dep_after_min is None and re.search(r"\b(?:sham|shaam|evening)\s+ke\s+baad\b", norm_prompt):
+            dep_after_min = 16 * 60
+            if time_of_day == "ANY":
+                time_of_day = "EVENING"
         exclude_train_hints = extract_exclude_train_hints(prompt_without_pax)
         if train_name_hint and any(ex in train_name_hint.lower() for ex in exclude_train_hints):
             train_name_hint = None
@@ -1496,6 +1532,19 @@ class RailSearchNLUModel:
             matched_train_numbers = []
         if train_number and train_number in exclude_train_hints:
             train_number = None
+        fallback_train_numbers = [
+            tn for tn in extract_fallback_train_numbers(prompt_without_pax, train_number)
+            if tn not in exclude_train_hints
+        ]
+        is_senior_story, senior_age, senior_gender = extract_story_senior_hint(prompt_without_pax)
+        senior_story_hint: dict[str, Any] | None = None
+        if is_senior_story and senior_age is not None:
+            senior_story_hint = {
+                "isSenior": True,
+                "age": senior_age,
+                "gender": senior_gender,
+                "preferLowerBerth": bool(re.search(r"\b(?:lb|lower|neeche|niche)\b", prompt_without_pax, re.IGNORECASE)),
+            }
 
         # 5. Geo Nearby Stations & Corridor Connecting Hubs
         nearby_from: list[dict[str, Any]] = []
@@ -1563,6 +1612,8 @@ class RailSearchNLUModel:
             "toStationName": to_st.full_name if to_st else None,
             "journeyDate": journey_date,
             "dateExplicit": date_explicit,
+            "dateMode": date_mode,
+            "candidateDates": candidate_dates,
             "travelClasses": classes,
             "quota": quota,
             "onlyAvailable": only_available,
@@ -1573,9 +1624,12 @@ class RailSearchNLUModel:
             "departureBeforeMinutes": dep_before_min,
             "excludeTrainHints": exclude_train_hints,
             "trainNumber": train_number,
+            "fallbackTrainNumbers": fallback_train_numbers,
             "trainNameHint": train_name_hint,
             "matchedTrainName": matched_train_name,
             "matchedTrainNumbers": matched_train_numbers,
+            "seniorStoryHint": senior_story_hint,
+            "normalizedPrompt": clean_prompt if clean_prompt != trimmed else None,
             "passengers": passengers,
             "customerMobile": customer_mobile,
             "customerEmail": customer_email,

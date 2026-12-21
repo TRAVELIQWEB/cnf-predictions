@@ -16,6 +16,7 @@ from app.form_edit_parser import (
     extract_active_booking_form_action,
     format_live_booking_snapshot,
 )
+from app.messy_normalizer import has_messy_route_signal, normalize_messy_rail_prompt
 from app.portable_nlp import PortableLinearClassifier, PortableWordCharVectorizer
 from app.prompt_doctor import diagnose_failed_prompt, diagnose_invalid_calendar_date
 from app.rail_advisor import (
@@ -195,20 +196,25 @@ _UPPERCASE_CODE_ROUTE_RE = re.compile(
 )
 
 
-def _has_positive_search_proof(raw: str, has_previous_results: bool) -> bool:
+def _has_positive_search_proof(raw: str, has_previous_results: bool, station_index: Any = None) -> bool:
     """Gate 2 — Converse-by-Default, Search ONLY on Positive Proof!
     Prevents unrelated mid-chat text ('hy hello', 'wait 1 min', 'customer gussa hai',
     'can u convert time ist to indian time zone', etc.) from EVER falling into TRAIN_SEARCH!
     """
-    if _NON_RAIL_UTILITY_RE.search(raw) and not _EXPLICIT_RAIL_PROOF_RE.search(raw):
+    norm_raw = normalize_messy_rail_prompt(raw)
+    if _NON_RAIL_UTILITY_RE.search(raw) and not _EXPLICIT_RAIL_PROOF_RE.search(norm_raw):
         return False
-    if _UPPERCASE_CODE_ROUTE_RE.search(raw) or _ROUTE_PATTERN_RE.search(raw):
+    if (
+        _UPPERCASE_CODE_ROUTE_RE.search(norm_raw)
+        or _ROUTE_PATTERN_RE.search(norm_raw)
+        or has_messy_route_signal(raw, station_index)
+    ):
         return True
-    if _SPLIT_ACTION_RE.search(raw) and not _SPLIT_FAQ_QUESTION_RE.search(raw):
+    if _SPLIT_ACTION_RE.search(norm_raw) and not _SPLIT_FAQ_QUESTION_RE.search(raw):
         return True
     if (
         has_previous_results
-        and _SEARCH_REFINEMENT_PROOF_RE.search(raw)
+        and _SEARCH_REFINEMENT_PROOF_RE.search(norm_raw)
         and not _FAQ_OR_RULE_QUESTION_RE.search(raw)
         and not _ADVISORY_QUESTION_RE.search(raw)
     ):
@@ -218,12 +224,12 @@ def _has_positive_search_proof(raw: str, has_previous_results: bool) -> bool:
         words = raw.split()
         if len(words) <= 8 or re.search(
             r"\b(?:train|trains|seat|seats|ticket|tickets|tatkal|quota|sleeper|1a|2a|3a|3e|sl|cc|ec|2s|confirm\s+check|check\s+kar|dikha|dekho|filter|return|wapsi)\b",
-            raw,
+            norm_raw,
             re.IGNORECASE,
         ):
             return True
     # Direct 5-digit train number or explicit "train" + city/date query
-    if re.search(r"\b\d{5}\b", raw) and not _ADVISORY_QUESTION_RE.search(raw) and not _FAQ_OR_RULE_QUESTION_RE.search(raw):
+    if re.search(r"\b\d{5}\b", norm_raw) and not _ADVISORY_QUESTION_RE.search(raw) and not _FAQ_OR_RULE_QUESTION_RE.search(raw):
         return True
     return False
 _ROUTE_PATTERN_RE = re.compile(
@@ -1685,7 +1691,7 @@ class RailConversationModel:
         ):
             intent, conf = "BOOK_COMMAND", 0.97
         # Gate 2: Positive Search Proof -> hand to search pipeline ONLY when positive railway proof exists!
-        elif _has_positive_search_proof(raw, has_previous_results):
+        elif _has_positive_search_proof(raw, has_previous_results, station_index):
             return {
                 "handled": False,
                 "intent": "TRAIN_SEARCH",
@@ -1707,7 +1713,7 @@ class RailConversationModel:
         # Converse-by-Default Guard: NEVER route ML-predicted TRAIN_SEARCH unless Positive Proof exists!
         # (Guarantees "hy hello", "wait 1 min", "customer gussa hai", random text NEVER re-search old route!)
         if intent == "TRAIN_SEARCH":
-            if _has_positive_search_proof(raw, has_previous_results):
+            if _has_positive_search_proof(raw, has_previous_results, station_index):
                 return {
                     "handled": False,
                     "intent": "TRAIN_SEARCH",

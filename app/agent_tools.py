@@ -527,10 +527,13 @@ def handle_train_lookup_or_followup(
                 },
             }
 
-    # Do NOT intercept full route queries ("Delhi se Mumbai 12952 kal") — let TRAIN_SEARCH handle those!
+    # Do NOT intercept full route queries ("Delhi se Mumbai 12952 kal", "NDLS-MMCT 3A 12952 nahi mili to 12954") — let TRAIN_SEARCH handle those!
     has_explicit_route = bool(
-        re.search(r"\b[a-z]{2,}\s+(?:se|to|ते|से)\s+[a-z]{2,}\b|->|→", low)
-        and not re.search(r"\bkaha[n]?\s+se\s+kaha[n]?\b", low)
+        (
+            re.search(r"\b[a-z]{2,}\s+(?:se|to|ते|से)\s+[a-z]{2,}\b|->|→|\b[a-z]{2,12}-[a-z]{2,12}\b", low)
+            and not re.search(r"\bkaha[n]?\s+se\s+kaha[n]?\b", low)
+        )
+        or len(re.findall(r"\b\d{5}\b", text)) >= 2
     )
     if has_explicit_route:
         return None

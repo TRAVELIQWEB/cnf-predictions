@@ -223,10 +223,13 @@ class SearchModelStore:
         if station_index is None:
             return True
 
+        from app.messy_normalizer import normalize_messy_rail_prompt
+
+        norm_for_cue = normalize_messy_rail_prompt(prompt)
         has_rail_cue = bool(
             re.search(
-                r"(?:\b(?:train|trains|gadi|gaadi|rail|railway|irctc|ticket|tickets|seat|seats|sleeper|sliper|3a|2a|1a|3e|sl|cc|ec|2s|tatkal|quota|confirm|confirmed|available|cnf|kal|parso|tomorrow|split|2\s*pnr|pnr|chart|express|rajdhani|shatabdi|duronto|vande\s*bharat|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december)\b|->|→|ट्रेन|गाड़ी|गाडी|टिकट|तिकीट|सीट|कन्फर्म|स्लीपर|तत्काल|कल|परसों|उद्या|जनवरी|फरवरी|मार्च|अप्रैल|मई|जून|जुलाई|अगस्त|सितंबर|अक्टूबर|नवंबर|दिसंबर|जानेवारी|फेब्रुवारी|एप्रिल|ऑगस्ट|सप्टेंबर|ऑक्टोबर|नोव्हेंबर|डिसेंबर)",
-                prompt,
+                r"(?:\b(?:train|trains|gadi|gaadi|rail|railway|irctc|ticket|tickets|seat|seats|sleeper|sliper|3a|2a|1a|3e|sl|cc|ec|2s|tatkal|quota|confirm|confirmed|available|cnf|kal|parso|tomorrow|weekend|next\s+week|bhejna|jana|split|2\s*pnr|pnr|chart|express|rajdhani|shatabdi|duronto|vande\s*bharat|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december)\b|->|→|ट्रेन|गाड़ी|गाडी|टिकट|तिकीट|सीट|कन्फर्म|स्लीपर|तत्काल|कल|परसों|उद्या|जनवरी|फरवरी|मार्च|अप्रैल|मई|जून|जुलाई|अगस्त|सितंबर|अक्टूबर|नवंबर|दिसंबर|जानेवारी|फेब्रुवारी|एप्रिल|ऑगस्ट|सप्टेंबर|ऑक्टोबर|नोव्हेंबर|डिसेंबर)",
+                norm_for_cue,
                 re.IGNORECASE,
             )
         )

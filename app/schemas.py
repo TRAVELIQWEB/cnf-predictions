@@ -172,6 +172,8 @@ class SearchParseResponse(BaseModel):
     toStationName: str | None = None
     journeyDate: str
     dateExplicit: bool = False
+    dateMode: str = "EXACT"
+    candidateDates: list[str] = Field(default_factory=list)
     travelClasses: list[str]
     quota: str
     onlyAvailable: bool
@@ -182,9 +184,12 @@ class SearchParseResponse(BaseModel):
     departureBeforeMinutes: int | None = None
     excludeTrainHints: list[str] = Field(default_factory=list)
     trainNumber: str | None = None
+    fallbackTrainNumbers: list[str] = Field(default_factory=list)
     trainNameHint: str | None = None
     matchedTrainName: str | None = None
     matchedTrainNumbers: list[str] = Field(default_factory=list)
+    seniorStoryHint: dict[str, Any] | None = None
+    normalizedPrompt: str | None = None
     passengers: list[SearchParsedPassenger] = Field(default_factory=list)
     customerMobile: str | None = None
     customerEmail: str | None = None
