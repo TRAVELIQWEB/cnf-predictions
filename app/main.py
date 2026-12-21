@@ -500,6 +500,11 @@ def create_app(
             if s_store_pre is not None and s_store_pre.ready
             else None
         )
+        train_idx = (
+            getattr((getattr(s_store_pre, "_bundle", None) or {}).get("model"), "train_index", None)
+            if s_store_pre is not None and s_store_pre.ready
+            else None
+        )
         res = c_store.converse(
             payload.prompt,
             user_name=payload.userName,
@@ -510,6 +515,7 @@ def create_app(
             active_booking_context=payload.activeBookingContext,
             user_context=payload.userContext,
             station_index=station_idx,
+            train_index=train_idx,
         )
         return ChatConverseResponse(**res)
 
@@ -539,6 +545,11 @@ def create_app(
             if s_store_pre is not None and s_store_pre.ready
             else None
         )
+        train_idx = (
+            getattr((getattr(s_store_pre, "_bundle", None) or {}).get("model"), "train_index", None)
+            if s_store_pre is not None and s_store_pre.ready
+            else None
+        )
         res = c_store.converse(
             payload.prompt,
             user_name=payload.userName,
@@ -549,6 +560,7 @@ def create_app(
             active_booking_context=payload.activeBookingContext,
             user_context=payload.userContext,
             station_index=station_idx,
+            train_index=train_idx,
         )
         parsed_search: dict[str, Any] | None = None
         if not res.get("handled"):

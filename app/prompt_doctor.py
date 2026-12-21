@@ -266,7 +266,14 @@ def diagnose_failed_prompt(
         return date_diag
 
     # 2. Booking Form Command typed when NO Booking Form is open!
-    if not has_active_booking and _FORM_ONLY_COMMAND_RE.search(text):
+    # Skip general IRCTC rule questions (e.g. "boarding point change kab tak kar sakte hain?")
+    is_rule_question = bool(
+        re.search(
+            r"\?|\b(?:kab\s+tak|kaise|rule|rules|kya\s+hota|kar\s+sakte|can\s+i|how\s+to|when\s+can|allowed)\b",
+            low,
+        )
+    )
+    if not has_active_booking and not is_rule_question and _FORM_ONLY_COMMAND_RE.search(text):
         if has_previous_results and previous_route_label:
             reply = (
                 f"📝 **Abhi koi Booking Form open nahi hai{name_suffix}!**\n"

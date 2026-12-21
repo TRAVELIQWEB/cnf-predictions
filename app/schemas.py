@@ -310,6 +310,7 @@ class ChatConverseResponse(BaseModel):
     suggestedChoices: list[ChatSuggestedChoice] = Field(default_factory=list)
     bookingAction: dict[str, Any] | None = None
     bookingFormAction: dict[str, Any] | None = None
+    trainLookup: dict[str, Any] | None = None
     resultQaType: str | None = None
     responseSource: str = "conversation_model"
     recommendedTrainNumber: str | None = None

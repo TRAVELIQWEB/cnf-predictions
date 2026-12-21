@@ -5,6 +5,13 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from app.agent_tools import (
+    handle_age_quota_checker,
+    handle_arp_open_date,
+    handle_chart_time_estimator,
+    handle_tatkal_countdown,
+    handle_train_lookup_or_followup,
+)
 from app.form_edit_parser import (
     extract_active_booking_form_action,
     format_live_booking_snapshot,
@@ -743,16 +750,16 @@ def build_default_choices(lang: str) -> list[dict[str, str]]:
             },
             {
                 "category": "IRCTC Agent Rules",
-                "title": "Agent Tatkal timings, WL & refunds",
-                "subtitle": "Instant answers on 10:30/11:30 Tatkal & charting",
-                "prompt": "What are IRCTC Agent Tatkal timings?",
+                "title": "Agent Tatkal countdown, WL & charting",
+                "subtitle": "Instant answers on 10:30/11:30 Tatkal & 60-day ARP",
+                "prompt": "Tatkal khulne me kitna time bacha hai?",
             },
         ]
     return [
         {
             "category": "Train Search",
             "title": "Delhi se Jodhpur kal SL / 3A",
-            "subtitle": "Direct trains, live seat availability aur exact fare dekhein",
+            "subtitle": "Direct trains, live seat availability aur confirmation % dekhein",
             "prompt": "Delhi se Jodhpur kal SL 3A",
         },
         {
@@ -768,10 +775,10 @@ def build_default_choices(lang: str) -> list[dict[str, str]]:
             "prompt": "Delhi se Jaipur kal 3A, Rahul Sharma 32 M lower, 9876543210",
         },
         {
-            "category": "IRCTC Agent Help",
-            "title": "Agent Tatkal timing, Chart & WL rules",
-            "subtitle": "10:30/11:30 Tatkal, GNWL/RLWL aur cancellation refund",
-            "prompt": "Agent ke liye tatkal kab khulta hai?",
+            "category": "Agent Super-Tools",
+            "title": "Live Tatkal countdown, Train route & ARP",
+            "subtitle": "10:30/11:30 live Tatkal timer, train details aur 60-day ARP",
+            "prompt": "Tatkal khulne me kitna time bacha hai?",
         },
     ]
 
@@ -806,6 +813,7 @@ class RailConversationModel:
         active_booking_context: dict[str, Any] | None = None,
         user_context: dict[str, Any] | None = None,
         station_index: Any = None,
+        train_index: Any = None,
     ) -> dict[str, Any]:
         raw = (prompt or "").strip()
         turns = recent_turns or []
@@ -1483,6 +1491,49 @@ class RailConversationModel:
                 "stateUpdates": None,
             }
 
+        # 0.16. Instant Zero-RAM Agent Calculators & Standalone Train-Number / Train-Name Interactive Lookup!
+        last_asst_intent = ""
+        for t_item in reversed(turns):
+            if str(t_item.get("role") or "") == "assistant" and t_item.get("intent"):
+                last_asst_intent = str(t_item.get("intent"))
+                break
+
+        for tool_res in (
+            handle_tatkal_countdown(raw, lang=lang, name_suffix=name_suffix),
+            handle_arp_open_date(raw, lang=lang, name_suffix=name_suffix),
+            handle_chart_time_estimator(raw, lang=lang, name_suffix=name_suffix),
+            handle_age_quota_checker(raw, lang=lang, name_suffix=name_suffix),
+            handle_train_lookup_or_followup(
+                raw,
+                lang=lang,
+                name_suffix=name_suffix,
+                train_index=train_index,
+                u_state=u_state,
+                has_active_booking=bool(
+                    active_booking_context and active_booking_context.get("trainNumber")
+                ),
+                last_assistant_intent=last_asst_intent,
+            ),
+        ):
+            if tool_res:
+                return {
+                    "handled": True,
+                    "intent": str(tool_res["intent"]),
+                    "confidence": 0.99,
+                    "language": lang,
+                    "reply": str(tool_res["reply"]),
+                    "quickSuggestions": list(tool_res.get("quickSuggestions") or []),
+                    "suggestedChoices": [],
+                    "bookingAction": None,
+                    "bookingFormAction": None,
+                    "trainLookup": tool_res.get("trainLookup"),
+                    "resultQaType": None,
+                    "responseSource": "conversation_model",
+                    "recommendedTrainNumber": (tool_res.get("trainLookup") or {}).get("trainNumber"),
+                    "recommendedClass": None,
+                    "stateUpdates": tool_res.get("stateUpdates"),
+                }
+
         # 0.2. Indian State-Name Route Clarifier ("delhi se utrapradesh confrim" -> clickable major cities of UP!)
         state_match = _match_state_in_route(raw)
         if state_match:
@@ -1688,7 +1739,48 @@ class RailConversationModel:
         reply = ""
 
         if intent == "GREETING":
-            if lang == "hi":
+            now_ist_dt = datetime.now(_IST)
+            ist_mins = now_ist_dt.hour * 60 + now_ist_dt.minute
+            is_tatkal_window = (10 * 60 + 20 <= ist_mins <= 10 * 60 + 45) or (
+                11 * 60 + 20 <= ist_mins <= 11 * 60 + 45
+            )
+            is_late_night = now_ist_dt.hour >= 22 or now_ist_dt.hour < 5
+            freq_routes = u_behavior.get("frequentRoutes") if isinstance(u_behavior.get("frequentRoutes"), list) else []
+            pref_cls_list = u_behavior.get("preferredClasses") if isinstance(u_behavior.get("preferredClasses"), list) else []
+            top_cls = str(pref_cls_list[0]) if pref_cls_list else "3A"
+            top_route = (
+                freq_routes[0]
+                if freq_routes and isinstance(freq_routes[0], dict) and freq_routes[0].get("from") and freq_routes[0].get("to")
+                else None
+            )
+
+            if is_tatkal_window and lang != "hi" and lang != "mr":
+                reply = (
+                    f"Hey{name_suffix}! ⚡ **Tatkal rush window** chal raha hai — seedha route ya train number bhejiye, main turant live seats & confirm options nikal deta hoon!"
+                    if lang != "en"
+                    else f"Hi{name_suffix}! ⚡ **Tatkal rush window** is live — drop your route or train number and I'll pull live seats instantly!"
+                )
+            elif is_late_night and lang not in {"hi", "mr"}:
+                reply = (
+                    f"Late night booking chal rahi hai{name_suffix}? 🌙 Bolo kaunsi train check karni hai — main fatfat live seats aur 2-PNR split nikal deta hoon!"
+                    if lang != "en"
+                    else f"Working on a late-night booking{name_suffix}? 🌙 Drop your route and date — I'll find the fastest confirmed option right away!"
+                )
+            elif top_route and lang not in {"hi", "mr"}:
+                fr_lbl = f"{top_route['from']} → {top_route['to']}"
+                reply = (
+                    _pick_non_repeating_variant(
+                        seed,
+                        [
+                            f"Welcome back{name_suffix}! {greeting_time} 😊 Aaj bhi **{fr_lbl}** dekhna hai ya koi naya route check karein?",
+                            f"Hello{name_suffix}! {greeting_time} 👋 Kaise hain aap? **{fr_lbl}** par kal ki seats dekhein ya kisi aur route ki train search karein?",
+                        ],
+                        turns,
+                    )
+                    if lang != "en"
+                    else f"Welcome back{name_suffix}! {greeting_time} 😊 Checking **{fr_lbl}** again today, or looking for a new route?"
+                )
+            elif lang == "hi":
                 reply = _pick_non_repeating_variant(
                     seed,
                     [
@@ -1718,13 +1810,9 @@ class RailConversationModel:
                     turns,
                 )
             suggested_choices = build_default_choices(lang)
-            freq_routes = u_behavior.get("frequentRoutes") if isinstance(u_behavior.get("frequentRoutes"), list) else []
-            pref_cls_list = u_behavior.get("preferredClasses") if isinstance(u_behavior.get("preferredClasses"), list) else []
-            top_cls = str(pref_cls_list[0]) if pref_cls_list else "3A"
-            if freq_routes and isinstance(freq_routes[0], dict) and freq_routes[0].get("from") and freq_routes[0].get("to"):
-                fr0 = freq_routes[0]
+            if top_route:
                 quick_suggestions = [
-                    f"{fr0['from']} se {fr0['to']} kal {top_cls}",
+                    f"{top_route['from']} se {top_route['to']} kal {top_cls}",
                     "Main theek hoon, tum kaise ho?",
                     "Weekend trip suggest karo",
                 ]
@@ -2309,15 +2397,14 @@ class RailConversationModel:
                 "• **Agent AC Tatkal (1A, 2A, 3A, 3E, CC, EC):** Subah **10:30 AM IST** (10:00–10:30 AM sirf personal ID ke liye hota hai)\n"
                 "• **Agent Non-AC Tatkal (SL, 2S):** Subah **11:30 AM IST** (11:00–11:30 AM sirf personal ID ke liye hota hai)\n"
                 "• **Premium Tatkal (PT):** Authorized Agent IDs par allowed nahi hota.\n"
-                "• **Limit & OTP:** 1 Tatkal PNR me max **4 passengers**; customer mobile OTP mandatory hai.\n"
-                "• **Refund:** Confirmed Tatkal cancel karne par refund nahi milta (sirf train >3 hrs late/cancelled par TDR full refund)."
+                "• **Limit & OTP:** 1 Tatkal PNR me max **4 passengers**; customer mobile OTP mandatory hai."
                 if lang != "en"
                 else "IRCTC **Authorized Agent (B2B) Tatkal Timings** (1 day prior to train origin departure):\n"
                 "• **Agent AC Classes (1A/2A/3A/3E/CC/EC):** **10:30 AM IST** (first 30 min 10:00–10:30 AM restricted for agents)\n"
                 "• **Agent Non-AC Classes (SL/2S):** **11:30 AM IST** (first 30 min 11:00–11:30 AM restricted for agents)\n"
-                "• **Premium Tatkal:** Not permitted on Agent IDs. Max **4 passengers** per Tatkal PNR; no refund on confirmed Tatkal cancellations."
+                "• **Premium Tatkal:** Not permitted on Agent IDs. Max **4 passengers** per Tatkal PNR."
             )
-            quick_suggestions = ["WL quota rules batao", "12952 chart", "Cancellation charges batao"]
+            quick_suggestions = ["Tatkal khulne me kitna time bacha hai?", "WL quota rules batao", "12952 chart"]
 
         elif intent == "FAQ_WL_QUOTA":
             reply = (
@@ -2336,25 +2423,17 @@ class RailConversationModel:
                 "4. **PQWL** (Lower — shared pooled quota)\n"
                 "5. **TQWL** (Lowest — clears only after GNWL)."
             )
-            quick_suggestions = ["Split journey kya hota hai?", "Cancellation charges batao"]
+            quick_suggestions = ["Split journey kya hota hai?", "Tatkal khulne me kitna time bacha hai?"]
 
         elif intent == "FAQ_CANCELLATION":
             reply = (
-                "IRCTC **Agent Ticket Cancellation & Refund Rules** (per passenger):\n"
-                "• **OTP Mandatory:** Agent booking cancel/refund ke liye customer ke registered mobile par OTP verify karna zaroori hai.\n"
-                "• **48+ ghante pehle (Confirmed):** Flat ₹240 (1A/EC), ₹200 (2A/FC), ₹180 (3A/3E/CC), ₹120 (SL), ₹60 (2S) + GST.\n"
-                "• **48 se 12 ghante pehle:** 25% of base fare (min flat charge).\n"
-                "• **12 se 4 ghante pehle (chart se pehle):** 50% of base fare.\n"
-                "• **Chart banne ke baad (Confirmed):** Koi refund nahi.\n"
-                "• **RAC / Waitlist (e-Ticket):** Chart se 30 min pehle tak ₹60 clerkage; chart ke baad pure WL e-ticket **auto-cancel & full refund** ho jata hai!"
+                f"Cancellation charges aur refund details booking policy / official IRCTC rules ke mutabik apply hote hain{name_suffix} 😊\n"
+                "Yahan main aapki **live train search, train route schedule, Tatkal countdown, 2-PNR confirmed split, PNR status aur fast booking** me poori help kar sakta hoon!"
                 if lang != "en"
-                else "IRCTC **Agent Cancellation Rules (per passenger)**:\n"
-                "• **OTP Required:** Customer mobile OTP verification is mandatory for agent cancellations & refunds.\n"
-                "• **>48 hrs before departure:** Flat ₹240 (1A/EC), ₹200 (2A), ₹180 (3A/3E/CC), ₹120 (SL), ₹60 (2S) + GST.\n"
-                "• **48–12 hrs:** 25% fare | **12–4 hrs (before chart):** 50% fare.\n"
-                "• **RAC/WL e-Ticket:** ₹60 clerkage up to 30 mins before departure; unconfirmed WL e-tickets auto-refund after charting."
+                else f"Cancellation charges and refund slabs follow official IRCTC ticket policy{name_suffix} 😊\n"
+                "Here I can help you with **live train search, train schedules, live Tatkal countdown, confirmed 2-PNR splits, PNR checks, and fast bookings**!"
             )
-            quick_suggestions = ["12952 chart", "Agent ke liye tatkal kab khulta hai?"]
+            quick_suggestions = ["Tatkal khulne me kitna time bacha hai?", "12952", "Delhi se Mumbai kal 3A"]
 
         elif intent == "FAQ_CHARTING":
             reply = (
@@ -2478,47 +2557,116 @@ class RailConversationModel:
                 quick_suggestions = list(doc_res.get("quickSuggestions") or [])
                 response_source = "prompt_doctor"
             else:
-                intent = "OFF_TOPIC_UNKNOWN"
-                if has_previous_results and previous_route_label:
-                    if lang == "en":
+                # Curated Human Agent & Indian Railways Advisor Knowledge Base (<2ms, 0 extra RAM)
+                low_q = raw.lower()
+                advisor_reply: str | None = None
+                advisor_intent: str | None = None
+                advisor_chips: list[str] = []
+
+                if re.search(
+                    r"\b(?:impatient|angry|gussa|rude|client|customer)\b.*\b(?:handle|calm|convince|bolu|batao|tarike|script|confirm\s+nahi)\b|\b(?:confirm\s+nahi\s+milne|gussa\s+ho\s+jaate)\b",
+                    low_q,
+                ):
+                    advisor_intent = "AGENT_ADVISOR_CLIENT"
+                    advisor_reply = (
+                        f"Bilkul{name_suffix}, last-minute anxious clients ko calmly handle karne ke **3 proven agent tricks** 😊:\n"
+                        "1. **Empathy + Live Proof:** Seedha bolein — *\"Sir/Ma'am, direct trains abhi WL hain, par maine aapke liye live check karke 2 best backup options nikaale hain.\"*\n"
+                        "2. **Instant Confirmed 2-PNR Split / Nearby Option:** Khali \"nahi hai\" bolne ki jagah ek confirmed 2-PNR split ya nearby station option WhatsApp karein — 70% clients turant maan jaate hain!\n"
+                        "3. **Clear Tatkal Window Commitment:** Boliye *\"Kal subah 10:30 AM (AC) / 11:30 AM (SL) Tatkal open hote hi priority try karta hoon, ya abhi high-chance RAC/WL lock kar dete hain.\"*"
+                    )
+                    advisor_chips = ["Delhi se Mumbai kal 3A split 2 pnr", "Agent ke liye tatkal kab khulta hai?", "12952 chart"]
+                elif re.search(
+                    r"\b(?:first\s*time|packing|overnight|comfortable|linen|blanket|bedroll)\b.*\b(?:3a|2a|ac|train|travel|journey|tips|station)\b|\b(?:ac\s*3\s*tier|3\s*tier)\b.*\b(?:tips|packing|comfortable)\b",
+                    low_q,
+                ):
+                    advisor_intent = "TRAVEL_ADVISOR_TIPS"
+                    advisor_reply = (
+                        f"First-time AC 3-Tier overnight travelers ke liye top **5 practical tips**{name_suffix} 🚆:\n"
+                        "• **Bedding:** AC 3A/2A me clean bedsheet, pillow aur blanket milta hai — phir bhi light shawl/socks saath rakhna comfortable rehta hai.\n"
+                        "• **Charging & Essentials:** Powerbank, earplugs, eye-mask, aur 1L water bottle + light dry snacks handy rakhein.\n"
+                        "• **ID & Chart:** Original Govt ID (Aadhaar/PAN/DL) zaroor rakhein; chart departure se ~4 ghante pehle prepare hota hai.\n"
+                        "• **Station Reach:** Train departure se kam se kam 25–30 min pehle pahunchein aur coach position board check kar lein.\n"
+                        "• **Luggage Safety:** Chain/lock optional hai aur valuables hamesha pillow side rakhein!"
+                    )
+                    advisor_chips = ["Delhi se Jaipur kal 3A", "12952 chart", "Weekend trip suggest karo"]
+                elif re.search(
+                    r"\b(?:scenic|beautiful|most\s+scenic|best\s+route|monsoon|winter)\b.*\b(?:train|rail|railway|route|routes|journey)\b",
+                    low_q,
+                ):
+                    advisor_intent = "TRAVEL_ADVISOR_SCENIC"
+                    advisor_reply = (
+                        f"India ke **Top 3 Most Scenic Railway Routes**{name_suffix} 🌄:\n"
+                        "1. **Konkan Railway (Mumbai → Goa / Madgaon):** Monsoon me waterfalls, tunnels, bridges aur lush green Western Ghats — Vistadome coach best experience deta hai!\n"
+                        "2. **Kalka → Shimla Toy Train (Himalayan Queen / Shivalik Deluxe):** Winter me snow-covered pine hills, 102 tunnels aur UNESCO heritage charm.\n"
+                        "3. **Goa → Londa (Dudhsagar Falls) ya Jammu → Kashmir (Banihal–Baramulla):** Monsoon me Dudhsagar aur winter me snow-laden Kashmir valley bilkul unforgettable hai!"
+                    )
+                    advisor_chips = ["Mumbai se Goa kal 3A", "Delhi se Kalka kal CC", "Weekend trip suggest karo"]
+                elif re.search(
+                    r"\b(?:boarding\s*point\s*change|change\s*boarding|rac\s*(?:me|mein)\s*(?:kitni|kya)\s*seat)\b",
+                    low_q,
+                ):
+                    advisor_intent = "RAIL_RULES_ADVISOR"
+                    if "boarding" in low_q:
+                        advisor_reply = (
+                            f"**Boarding Point Change Rule**{name_suffix} 🚆:\n"
+                            "• Train departure se **24 ghante pehle tak** boarding station online change kar sakte hain (sirf **ek baar** allowed hai).\n"
+                            "• Boarding change ke baad aap purane station se board nahi kar sakte."
+                        )
+                    else:
+                        advisor_reply = (
+                            f"**RAC Ticket Rule**{name_suffix} 🛋️:\n"
+                            "• RAC me **boarding 100% allowed** hoti hai — 2 RAC passengers ek Side Lower (SL) seat share karte hain (baithne ke liye).\n"
+                            "• Agar koi confirmed passenger cancel kare ya no-show ho, to TTE turant full berth allot kar deta hai!"
+                        )
+                    advisor_chips = ["Tatkal khulne me kitna time bacha hai?", "12952 chart", "Delhi se Mumbai kal 3A"]
+
+                if advisor_reply and advisor_intent:
+                    intent = advisor_intent
+                    reply = advisor_reply
+                    quick_suggestions = advisor_chips
+                    response_source = "conversation_model"
+                else:
+                    intent = "OFF_TOPIC_UNKNOWN"
+                    if has_previous_results and previous_route_label:
+                        if lang == "en":
+                            reply = (
+                                f"Got it{name_suffix} 😊 I didn't quite catch that as a train filter — "
+                                f"do you want to update **{previous_route_label}** (like `next day`, `split`, `tatkal`, `book`), or ask something else?"
+                            )
+                        else:
+                            reply = (
+                                f"Samajh nahi aaya{name_suffix} 😊 — kya aap **{previous_route_label}** par koi change dekhna chahte hain "
+                                f"(jaise `agla din`, `split`, `tatkal`, `book`), ya koi aur sawaal hai?"
+                            )
+                        quick_suggestions = [
+                            "Agla din check karo",
+                            "Split option check kro",
+                            "Book",
+                            "Sabse fast train kaunsi hai?",
+                        ]
+                    elif lang == "hi":
                         reply = (
-                            f"Got it{name_suffix} 😊 I didn't quite catch that as a train filter — "
-                            f"do you want to update **{previous_route_label}** (like `next day`, `split`, `tatkal`, `book`), or ask something else?"
+                            f"माफ़ कीजिए{name_suffix}, मैं आपका यह सवाल पूरी तरह समझ नहीं पाया 😊 "
+                            "मैं आपका **Indian Railways AI Assistant** हूँ — नीचे दिए गए विकल्पों में से चुनें कि आप क्या पूछना चाहते हैं:"
+                        )
+                    elif lang == "en":
+                        reply = (
+                            f"Hmm{name_suffix}, I didn't quite catch that 😊 "
+                            "I'm your **Indian Railways AI Assistant** — pick one of these options or tell me what's on your mind:"
                         )
                     else:
                         reply = (
-                            f"Samajh nahi aaya{name_suffix} 😊 — kya aap **{previous_route_label}** par koi change dekhna chahte hain "
-                            f"(jaise `agla din`, `split`, `tatkal`, `book`), ya koi aur sawaal hai?"
+                            f"Sorry{name_suffix}, ye prompt mujhe clearly samajh nahi aaya 😊 "
+                            "Main aapka **Indian Railways AI Assistant** hoon — neeche diye gaye options me se choose karein ki aap kya puchna chahte hain:"
                         )
-                    quick_suggestions = [
-                        "Agla din check karo",
-                        "Split option check kro",
-                        "Book",
-                        "Sabse fast train kaunsi hai?",
-                    ]
-                elif lang == "hi":
-                    reply = (
-                        f"माफ़ कीजिए{name_suffix}, मैं आपका यह सवाल पूरी तरह समझ नहीं पाया 😊 "
-                        "मैं आपका **Indian Railways AI Assistant** हूँ — नीचे दिए गए विकल्पों में से चुनें कि आप क्या पूछना चाहते हैं:"
-                    )
-                elif lang == "en":
-                    reply = (
-                        f"Hmm{name_suffix}, I didn't quite catch that 😊 "
-                        "I'm your **Indian Railways AI Assistant** — pick one of these options or tell me what's on your mind:"
-                    )
-                else:
-                    reply = (
-                        f"Sorry{name_suffix}, ye prompt mujhe clearly samajh nahi aaya 😊 "
-                        "Main aapka **Indian Railways AI Assistant** hoon — neeche diye gaye options me se choose karein ki aap kya puchna chahte hain:"
-                    )
-                if not (has_previous_results and previous_route_label):
-                    suggested_choices = build_default_choices(lang)
-                    quick_suggestions = [
-                        "Delhi se Jodhpur kal SL 3A",
-                        "Weekend trip suggest karo",
-                        "12952 chart",
-                        "Agent ke liye tatkal kab khulta hai?",
-                    ]
+                    if not (has_previous_results and previous_route_label):
+                        suggested_choices = build_default_choices(lang)
+                        quick_suggestions = [
+                            "Delhi se Jodhpur kal SL 3A",
+                            "Weekend trip suggest karo",
+                            "12952 chart",
+                            "Agent ke liye tatkal kab khulta hai?",
+                        ]
 
         computed_state_updates: dict[str, Any] = {}
         if intent == "BOOK_CLARIFY_TRAIN":

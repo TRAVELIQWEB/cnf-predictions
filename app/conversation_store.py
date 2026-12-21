@@ -84,6 +84,7 @@ class ConversationModelStore:
         active_booking_context: dict[str, Any] | None = None,
         user_context: dict[str, Any] | None = None,
         station_index: Any = None,
+        train_index: Any = None,
     ) -> dict[str, Any]:
         with self._lock:
             model = self._model
@@ -99,4 +100,5 @@ class ConversationModelStore:
             active_booking_context=active_booking_context,
             user_context=user_context,
             station_index=station_index,
+            train_index=train_index,
         )
