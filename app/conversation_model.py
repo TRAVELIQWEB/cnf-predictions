@@ -10,6 +10,7 @@ from app.form_edit_parser import (
     format_live_booking_snapshot,
 )
 from app.portable_nlp import PortableLinearClassifier, PortableWordCharVectorizer
+from app.prompt_doctor import diagnose_failed_prompt, diagnose_invalid_calendar_date
 from app.rail_advisor import (
     advise_class_comfort,
     advise_compare_trains,
@@ -806,6 +807,7 @@ class RailConversationModel:
         user_context: dict[str, Any] | None = None,
         local_llm_client: Any = None,
         allow_llm_stream: bool = False,
+        station_index: Any = None,
     ) -> dict[str, Any]:
         raw = (prompt or "").strip()
         turns = recent_turns or []
@@ -1463,6 +1465,50 @@ class RailConversationModel:
                 "bookingFormAction": None,
                 "resultQaType": None,
                 "responseSource": "conversation_model",
+                "recommendedTrainNumber": None,
+                "recommendedClass": None,
+                "stateUpdates": None,
+            }
+
+        # 0.25. Smart Prompt Doctor Pre-Search Guard (Zero-LLM, ~5ms):
+        # Catches impossible calendar dates ("35 december", "30 feb"), past dates, >60-day ARP,
+        # incomplete mobile/age, & booking-form commands typed without an open form BEFORE wasted search/LLM!
+        pre_doc = diagnose_invalid_calendar_date(raw, lang=lang, name_suffix=name_suffix)
+        if not pre_doc and not (active_booking_context and active_booking_context.get("trainNumber")):
+            # Catch form-only commands, invalid mobile/age, & same-station routes early
+            cand_doc = diagnose_failed_prompt(
+                raw,
+                lang=lang,
+                name_suffix=name_suffix,
+                has_previous_results=has_previous_results,
+                previous_route_label=previous_route_label,
+                has_active_booking=False,
+                station_index=station_index,
+                user_context=u_ctx,
+            )
+            if cand_doc and cand_doc.get("intent") in {
+                "PROMPT_DOCTOR_DATE",
+                "PROMPT_DOCTOR_ARP",
+                "PROMPT_DOCTOR_NO_FORM",
+                "PROMPT_DOCTOR_MOBILE",
+                "PROMPT_DOCTOR_AGE",
+                "PROMPT_DOCTOR_SAME_STATION",
+                "PROMPT_DOCTOR_MISSING_STATION",
+            }:
+                pre_doc = cand_doc
+        if pre_doc:
+            return {
+                "handled": True,
+                "intent": pre_doc["intent"],
+                "confidence": 0.99,
+                "language": lang,
+                "reply": pre_doc["reply"],
+                "quickSuggestions": pre_doc.get("quickSuggestions") or [],
+                "suggestedChoices": [],
+                "bookingAction": None,
+                "bookingFormAction": None,
+                "resultQaType": None,
+                "responseSource": "prompt_doctor",
                 "recommendedTrainNumber": None,
                 "recommendedClass": None,
                 "stateUpdates": None,
@@ -2373,136 +2419,152 @@ class RailConversationModel:
             quick_suggestions = ["Delhi se Jodhpur kal 3A split 2 pnr", "Delhi se Mumbai kal 3A split"]
 
         else:
-            # 10% Complex Context Fallback: Try Local Qwen2.5-3B JSON Context Resolver ONLY when
-            # (a) an active booking form is open, OR
-            # (b) search results exist AND the prompt actually looks like a booking/form/selection command.
-            # Otherwise skip JSON resolver (0ms wasted!) so casual/long questions stream straight via /v1/chat/llm-stream!
-            intent = "OFF_TOPIC_UNKNOWN"
-            llm_enabled = (
-                local_llm_client is not None
-                and getattr(local_llm_client, "enabled", False)
-            )
+            # 0. Try 100% self-hosted Smart Prompt Doctor (~5ms, ZERO Qwen2.5) BEFORE touching Local LLM!
             has_open_form = bool(
                 active_booking_context and active_booking_context.get("trainNumber")
             )
-            looks_like_action_on_results = bool(
-                search_context
-                and len(raw) <= 95
-                and not re.search(r"\b(?:batao|bataiye|tips|tarike|kaise|kyun|kaunse|suggest|idea|plan)\b|\?", raw, re.IGNORECASE)
-                and re.search(
-                    r"\b(?:book\s+(?:kar|kr|this|that|first|second|third|\d{5})|open\s+(?:form|modal|booking)|select\s+train|\d{5})\b",
-                    raw,
-                    re.IGNORECASE,
-                )
+            doc_res = diagnose_failed_prompt(
+                raw,
+                lang=lang,
+                name_suffix=name_suffix,
+                has_previous_results=has_previous_results,
+                previous_route_label=previous_route_label,
+                has_active_booking=has_open_form,
+                station_index=station_index,
+                user_context=u_ctx,
             )
-            should_try_json_resolver = bool(
-                llm_enabled
-                and (has_open_form or looks_like_action_on_results)
-                and hasattr(local_llm_client, "resolve_complex_context_json")
-            )
-            complex_res = (
-                local_llm_client.resolve_complex_context_json(
-                    prompt=raw,
-                    user_name=name,
-                    language=lang,
-                    recent_turns=turns,
-                    active_booking_context=active_booking_context,
-                    search_context=search_context,
-                    user_context=u_ctx,
-                )
-                if should_try_json_resolver
-                else None
-            )
-            if complex_res:
-                intent = str(complex_res.get("intent") or "LLM_CONTEXT_REPLY")
-                reply = str(complex_res.get("reply") or "Done!")
-                booking_form_action = complex_res.get("bookingFormAction")
-                booking_action = complex_res.get("bookingAction")
-                response_source = "local_llm_json"
-                quick_suggestions = (
-                    ["Confirm", "Undo", "Edit form"]
-                    if booking_form_action
-                    else ["Delhi se Jodhpur kal SL 3A", "Book"]
-                )
+            if doc_res:
+                intent = str(doc_res["intent"])
+                reply = str(doc_res["reply"])
+                quick_suggestions = list(doc_res.get("quickSuggestions") or [])
+                response_source = "prompt_doctor"
             else:
-                if allow_llm_stream and llm_enabled and hasattr(local_llm_client, "stream_casual_reply"):
-                    # Signal SSE gateway (`rail-apis /prompt/stream`) to stream real Ollama tokens live!
-                    reply = (
-                        f"Samajh nahi aaya{name_suffix} 😊 — kya aap **{previous_route_label}** par koi change dekhna chahte hain, ya koi aur sawaal hai?"
-                        if has_previous_results and previous_route_label
-                        else f"Sorry{name_suffix}, ye prompt mujhe clearly samajh nahi aaya 😊"
+                # 10% Complex Context Fallback: Try Local Qwen2.5 JSON Context Resolver ONLY when
+                # (a) an active booking form is open, OR
+                # (b) search results exist AND the prompt actually looks like a booking/form/selection command.
+                intent = "OFF_TOPIC_UNKNOWN"
+                llm_enabled = (
+                    local_llm_client is not None
+                    and getattr(local_llm_client, "enabled", False)
+                )
+                looks_like_action_on_results = bool(
+                    search_context
+                    and len(raw) <= 95
+                    and not re.search(r"\b(?:batao|bataiye|tips|tarike|kaise|kyun|kaunse|suggest|idea|plan)\b|\?", raw, re.IGNORECASE)
+                    and re.search(
+                        r"\b(?:book\s+(?:kar|kr|this|that|first|second|third|\d{5})|open\s+(?:form|modal|booking)|select\s+train|\d{5})\b",
+                        raw,
+                        re.IGNORECASE,
                     )
-                    response_source = "local_llm_stream_pending"
+                )
+                should_try_json_resolver = bool(
+                    llm_enabled
+                    and (has_open_form or looks_like_action_on_results)
+                    and hasattr(local_llm_client, "resolve_complex_context_json")
+                )
+                complex_res = (
+                    local_llm_client.resolve_complex_context_json(
+                        prompt=raw,
+                        user_name=name,
+                        language=lang,
+                        recent_turns=turns,
+                        active_booking_context=active_booking_context,
+                        search_context=search_context,
+                        user_context=u_ctx,
+                    )
+                    if should_try_json_resolver
+                    else None
+                )
+                if complex_res:
+                    intent = str(complex_res.get("intent") or "LLM_CONTEXT_REPLY")
+                    reply = str(complex_res.get("reply") or "Done!")
+                    booking_form_action = complex_res.get("bookingFormAction")
+                    booking_action = complex_res.get("bookingAction")
+                    response_source = "local_llm_json"
                     quick_suggestions = (
-                        ["Agla din check karo", "Split option check kro", "Book"]
-                        if has_previous_results
-                        else ["Delhi se Jaipur kal 3A", "Weekend trip suggest karo", "Ek railway joke sunao"]
+                        ["Confirm", "Undo", "Edit form"]
+                        if booking_form_action
+                        else ["Delhi se Jodhpur kal SL 3A", "Book"]
                     )
                 else:
-                    llm_reply = (
-                        local_llm_client.generate_casual_reply(
-                            prompt=raw,
-                            user_name=name,
-                            language=lang,
-                            recent_turns=turns,
-                            active_route_label=previous_route_label,
+                    if allow_llm_stream and llm_enabled and hasattr(local_llm_client, "stream_casual_reply"):
+                        # Signal SSE gateway (`rail-apis /prompt/stream`) to stream real Ollama tokens live!
+                        reply = (
+                            f"Samajh nahi aaya{name_suffix} 😊 — kya aap **{previous_route_label}** par koi change dekhna chahte hain, ya koi aur sawaal hai?"
+                            if has_previous_results and previous_route_label
+                            else f"Sorry{name_suffix}, ye prompt mujhe clearly samajh nahi aaya 😊"
                         )
-                        if llm_enabled
-                        else None
-                    )
-                    if llm_reply:
-                        reply = llm_reply
-                        response_source = "local_llm"
+                        response_source = "local_llm_stream_pending"
                         quick_suggestions = (
                             ["Agla din check karo", "Split option check kro", "Book"]
                             if has_previous_results
-                            else [
-                                "Delhi se Jodhpur kal SL 3A",
-                                "Weekend trip suggest karo",
-                                "Ek railway joke sunao",
-                            ]
+                            else ["Delhi se Jaipur kal 3A", "Weekend trip suggest karo", "Ek railway joke sunao"]
                         )
                     else:
-                        if has_previous_results and previous_route_label:
-                            if lang == "en":
+                        llm_reply = (
+                            local_llm_client.generate_casual_reply(
+                                prompt=raw,
+                                user_name=name,
+                                language=lang,
+                                recent_turns=turns,
+                                active_route_label=previous_route_label,
+                            )
+                            if llm_enabled
+                            else None
+                        )
+                        if llm_reply:
+                            reply = llm_reply
+                            response_source = "local_llm"
+                            quick_suggestions = (
+                                ["Agla din check karo", "Split option check kro", "Book"]
+                                if has_previous_results
+                                else [
+                                    "Delhi se Jodhpur kal SL 3A",
+                                    "Weekend trip suggest karo",
+                                    "Ek railway joke sunao",
+                                ]
+                            )
+                        else:
+                            if has_previous_results and previous_route_label:
+                                if lang == "en":
+                                    reply = (
+                                        f"Got it{name_suffix} 😊 I didn't quite catch that as a train filter — "
+                                        f"do you want to update **{previous_route_label}** (like `next day`, `split`, `tatkal`, `book`), or ask something else?"
+                                    )
+                                else:
+                                    reply = (
+                                        f"Samajh nahi aaya{name_suffix} 😊 — kya aap **{previous_route_label}** par koi change dekhna chahte hain "
+                                        f"(jaise `agla din`, `split`, `tatkal`, `book`), ya koi aur sawaal hai?"
+                                    )
+                                quick_suggestions = [
+                                    "Agla din check karo",
+                                    "Split option check kro",
+                                    "Book",
+                                    "Sabse fast train kaunsi hai?",
+                                ]
+                            elif lang == "hi":
                                 reply = (
-                                    f"Got it{name_suffix} 😊 I didn't quite catch that as a train filter — "
-                                    f"do you want to update **{previous_route_label}** (like `next day`, `split`, `tatkal`, `book`), or ask something else?"
+                                    f"माफ़ कीजिए{name_suffix}, मैं आपका यह सवाल पूरी तरह समझ नहीं पाया 😊 "
+                                    "मैं आपका **Indian Railways AI Assistant** हूँ — नीचे दिए गए विकल्पों में से चुनें कि आप क्या पूछना चाहते हैं:"
+                                )
+                            elif lang == "en":
+                                reply = (
+                                    f"Hmm{name_suffix}, I didn't quite catch that 😊 "
+                                    "I'm your **Indian Railways AI Assistant** — pick one of these options or tell me what's on your mind:"
                                 )
                             else:
                                 reply = (
-                                    f"Samajh nahi aaya{name_suffix} 😊 — kya aap **{previous_route_label}** par koi change dekhna chahte hain "
-                                    f"(jaise `agla din`, `split`, `tatkal`, `book`), ya koi aur sawaal hai?"
+                                    f"Sorry{name_suffix}, ye prompt mujhe clearly samajh nahi aaya 😊 "
+                                    "Main aapka **Indian Railways AI Assistant** hoon — neeche diye gaye options me se choose karein ki aap kya puchna chahte hain:"
                                 )
-                            quick_suggestions = [
-                                "Agla din check karo",
-                                "Split option check kro",
-                                "Book",
-                                "Sabse fast train kaunsi hai?",
-                            ]
-                        elif lang == "hi":
-                            reply = (
-                                f"माफ़ कीजिए{name_suffix}, मैं आपका यह सवाल पूरी तरह समझ नहीं पाया 😊 "
-                                "मैं आपका **Indian Railways AI Assistant** हूँ — नीचे दिए गए विकल्पों में से चुनें कि आप क्या पूछना चाहते हैं:"
-                            )
-                        elif lang == "en":
-                            reply = (
-                                f"Hmm{name_suffix}, I didn't quite catch that 😊 "
-                                "I'm your **Indian Railways AI Assistant** — pick one of these options or tell me what's on your mind:"
-                            )
-                        else:
-                            reply = (
-                                f"Sorry{name_suffix}, ye prompt mujhe clearly samajh nahi aaya 😊 "
-                                "Main aapka **Indian Railways AI Assistant** hoon — neeche diye gaye options me se choose karein ki aap kya puchna chahte hain:"
-                            )
-                        if not (has_previous_results and previous_route_label):
-                            suggested_choices = build_default_choices(lang)
-                            quick_suggestions = [
-                                "Delhi se Jodhpur kal SL 3A",
-                                "Weekend trip suggest karo",
-                                "12952 chart",
-                                "Agent ke liye tatkal kab khulta hai?",
-                            ]
+                            if not (has_previous_results and previous_route_label):
+                                suggested_choices = build_default_choices(lang)
+                                quick_suggestions = [
+                                    "Delhi se Jodhpur kal SL 3A",
+                                    "Weekend trip suggest karo",
+                                    "12952 chart",
+                                    "Agent ke liye tatkal kab khulta hai?",
+                                ]
 
         computed_state_updates: dict[str, Any] = {}
         if intent == "BOOK_CLARIFY_TRAIN":

@@ -511,6 +511,14 @@ def create_app(
         llm_client: LocalLLMClient | None = getattr(
             request.app.state, "local_llm_client", None
         )
+        s_store_pre: SearchModelStore | None = getattr(
+            request.app.state, "search_model_store", None
+        )
+        station_idx = (
+            getattr((getattr(s_store_pre, "_bundle", None) or {}).get("model"), "station_index", None)
+            if s_store_pre is not None and s_store_pre.ready
+            else None
+        )
         res = c_store.converse(
             payload.prompt,
             user_name=payload.userName,
@@ -522,6 +530,7 @@ def create_app(
             user_context=payload.userContext,
             local_llm_client=llm_client,
             allow_llm_stream=payload.allowLlmStream,
+            station_index=station_idx,
         )
         return ChatConverseResponse(**res)
 
@@ -546,6 +555,14 @@ def create_app(
         llm_client: LocalLLMClient | None = getattr(
             request.app.state, "local_llm_client", None
         )
+        s_store_pre: SearchModelStore | None = getattr(
+            request.app.state, "search_model_store", None
+        )
+        station_idx = (
+            getattr((getattr(s_store_pre, "_bundle", None) or {}).get("model"), "station_index", None)
+            if s_store_pre is not None and s_store_pre.ready
+            else None
+        )
         res = c_store.converse(
             payload.prompt,
             user_name=payload.userName,
@@ -557,6 +574,7 @@ def create_app(
             user_context=payload.userContext,
             local_llm_client=llm_client,
             allow_llm_stream=payload.allowLlmStream,
+            station_index=station_idx,
         )
         parsed_search: dict[str, Any] | None = None
         if not res.get("handled"):
@@ -585,65 +603,88 @@ def create_app(
                     previous_context=prev_ctx,
                 )
                 if not is_authentic:
-                    # If user explicitly asked for a train/confirm route but station name couldn't be recognized,
-                    # give a crisp 0ms station-clarification reply instead of letting a small LLM hallucinate!
-                    looks_like_failed_route_attempt = bool(
-                        re.search(
-                            r"\b(?:train|trains|ticket|seat|confirm|confrim|cnf|sleeper|tatkal|3a|2a|1a|sl|split|2\s*pnr)\b",
-                            payload.prompt,
-                            re.IGNORECASE,
-                        )
-                        and re.search(r"\b(?:se|to|from|->|→|ते|से)\b", payload.prompt, re.IGNORECASE)
+                    # 1. Run 100% self-hosted Smart Prompt Doctor (~5ms, ZERO Qwen2.5!) for exact station typos / unknown cities / same-station
+                    from app.prompt_doctor import diagnose_failed_prompt
+
+                    first_name = (payload.userName or "").strip().split(" ")[0]
+                    name_sfx = f" {first_name}" if first_name else ""
+                    doc_diag = diagnose_failed_prompt(
+                        payload.prompt,
+                        lang=str(res.get("language") or "hinglish"),
+                        name_suffix=name_sfx,
+                        has_previous_results=payload.hasPreviousResults,
+                        previous_route_label=payload.previousRouteLabel,
+                        has_active_booking=bool(payload.activeBookingContext and payload.activeBookingContext.get("trainNumber")),
+                        station_index=station_idx,
+                        user_context=payload.userContext,
                     )
-                    if looks_like_failed_route_attempt:
+                    if doc_diag:
                         res = {
                             **res,
                             "handled": True,
-                            "intent": "ROUTE_STATION_CLARIFY",
-                            "responseSource": "conversation_model",
-                            "reply": (
-                                "Mujhe is route me exact **railway station / city name** clearly nahi mila 😊 "
-                                "Kripya exact **From → To station/city** likhein (jaise `Delhi se Lucknow kal confirm` ya `NDLS to JP 3A`)!"
-                            ),
-                            "quickSuggestions": [
-                                "Delhi se Lucknow kal confirm",
-                                "Delhi se Jaipur kal 3A",
-                                "Delhi se Mumbai kal 3A split 2 pnr",
-                            ],
-                        }
-                    elif llm_client is not None and llm_client.enabled and payload.allowLlmStream:
-                        res = {
-                            **res,
-                            "handled": True,
-                            "intent": "OFF_TOPIC_UNKNOWN",
-                            "responseSource": "local_llm_stream_pending",
-                            "reply": "Sorry, ye mujhe clearly samajh nahi aaya 😊",
-                            "quickSuggestions": (
-                                ["Agla din check karo", "Split option check kro", "Book"]
-                                if payload.hasPreviousResults
-                                else [
-                                    "Delhi se Jaipur kal 3A",
-                                    "Delhi se Mumbai kal 3A split 2 pnr",
-                                    "Weekend trip suggest karo",
-                                ]
-                            ),
+                            "intent": doc_diag["intent"],
+                            "responseSource": "prompt_doctor",
+                            "reply": doc_diag["reply"],
+                            "quickSuggestions": doc_diag.get("quickSuggestions") or [],
                         }
                     else:
-                        res = {
-                            **res,
-                            "handled": True,
-                            "intent": "OFF_TOPIC_UNKNOWN",
-                            "responseSource": "conversation_model",
-                            "reply": (
-                                "Ye mujhe train route nahi laga 😊 — agar aapko koi train search karni ho to "
-                                "From → To aur date likhein (jaise `Delhi se Jaipur kal 3A`), ya koi aur sawaal puchhein!"
-                            ),
-                            "quickSuggestions": [
-                                "Delhi se Jaipur kal 3A",
-                                "Delhi se Jodhpur kal 3A split 2 pnr",
-                                "12952 chart time",
-                            ],
-                        }
+                        looks_like_failed_route_attempt = bool(
+                            re.search(
+                                r"\b(?:train|trains|ticket|seat|confirm|confrim|cnf|sleeper|tatkal|3a|2a|1a|sl|split|2\s*pnr)\b",
+                                payload.prompt,
+                                re.IGNORECASE,
+                            )
+                            and re.search(r"\b(?:se|to|from|->|→|ते|से)\b", payload.prompt, re.IGNORECASE)
+                        )
+                        if looks_like_failed_route_attempt:
+                            res = {
+                                **res,
+                                "handled": True,
+                                "intent": "ROUTE_STATION_CLARIFY",
+                                "responseSource": "prompt_doctor",
+                                "reply": (
+                                    "Mujhe is route me exact **railway station / city name** clearly nahi mila 😊 "
+                                    "Kripya exact **From → To station/city** likhein (jaise `Delhi se Lucknow kal confirm` ya `NDLS to JP 3A`)!"
+                                ),
+                                "quickSuggestions": [
+                                    "Delhi se Lucknow kal confirm",
+                                    "Delhi se Jaipur kal 3A",
+                                    "Delhi se Mumbai kal 3A split 2 pnr",
+                                ],
+                            }
+                        elif llm_client is not None and llm_client.enabled and payload.allowLlmStream:
+                            res = {
+                                **res,
+                                "handled": True,
+                                "intent": "OFF_TOPIC_UNKNOWN",
+                                "responseSource": "local_llm_stream_pending",
+                                "reply": "Sorry, ye mujhe clearly samajh nahi aaya 😊",
+                                "quickSuggestions": (
+                                    ["Agla din check karo", "Split option check kro", "Book"]
+                                    if payload.hasPreviousResults
+                                    else [
+                                        "Delhi se Jaipur kal 3A",
+                                        "Delhi se Mumbai kal 3A split 2 pnr",
+                                        "Weekend trip suggest karo",
+                                    ]
+                                ),
+                            }
+                        else:
+                            res = {
+                                **res,
+                                "handled": True,
+                                "intent": "OFF_TOPIC_UNKNOWN",
+                                "responseSource": "conversation_model",
+                                "reply": (
+                                    "Ye mujhe train route nahi laga 😊 — agar aapko koi train search karni ho to "
+                                    "From → To aur date likhein (jaise `Delhi se Jaipur kal 3A`), ya koi aur sawaal puchhein!"
+                                ),
+                                "quickSuggestions": [
+                                    "Delhi se Jaipur kal 3A",
+                                    "Delhi se Jodhpur kal 3A split 2 pnr",
+                                    "12952 chart time",
+                                ],
+                            }
                     parsed_search = None
         return ChatDispatchResponse(**res, parsedSearch=parsed_search)
 

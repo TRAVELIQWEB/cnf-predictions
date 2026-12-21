@@ -85,6 +85,7 @@ class ConversationModelStore:
         user_context: dict[str, Any] | None = None,
         local_llm_client: Any = None,
         allow_llm_stream: bool = False,
+        station_index: Any = None,
     ) -> dict[str, Any]:
         with self._lock:
             model = self._model
@@ -101,4 +102,5 @@ class ConversationModelStore:
             user_context=user_context,
             local_llm_client=local_llm_client,
             allow_llm_stream=allow_llm_stream,
+            station_index=station_index,
         )
