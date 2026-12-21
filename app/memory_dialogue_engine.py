@@ -276,14 +276,15 @@ def extract_passive_memory_updates(
                 descs.append(f"Home Station **{st.full_name} ({st.code})**")
 
     # 2. Personal station alias ("mera gaon Gorakhpur hai", "mera office Delhi hai")
-    m_al = _SET_ALIAS_RE.search(text)
-    if m_al and station_index is not None:
-        alias_key = re.sub(r"\s+", " ", m_al.group(1).strip().lower())
-        cand_city = m_al.group(2).strip()
-        st, sc = station_index.resolve_station(cand_city)
-        if st and sc >= 0.80:
-            updates["setPersonalAlias"] = {alias_key: st.code}
-            descs.append(f"Shortcut **`{alias_key}` → {st.full_name} ({st.code})**")
+    if not updates.get("homeStation"):
+        m_al = _SET_ALIAS_RE.search(text)
+        if m_al and station_index is not None:
+            alias_key = re.sub(r"\s+", " ", m_al.group(1).strip().lower())
+            cand_city = m_al.group(2).strip()
+            st, sc = station_index.resolve_station(cand_city)
+            if st and sc >= 0.80:
+                updates["setPersonalAlias"] = {alias_key: st.code}
+                descs.append(f"Shortcut **`{alias_key}` → {st.full_name} ({st.code})**")
 
     # 3. Avoid trains ("Rajdhani mat dikhana", "always avoid Duronto")
     m_av = _SET_AVOID_TRAIN_RE.search(text)
@@ -349,11 +350,7 @@ def handle_memory_command(
         return None
     low = text.lower()
 
-    # 1. Show Memory
-    if _SHOW_MEMORY_RE.search(text):
-        return _format_memory_summary(u_ctx, lang=lang, name_suffix=name_suffix)
-
-    # 2. Clear All Memory
+    # 1. Clear All Memory (MUST run before _SHOW_MEMORY_RE because "meri memory clear karo" contains "meri memory"!)
     if _CLEAR_ALL_MEMORY_RE.search(text):
         reply = (
             f"Done{name_suffix}! 🧹 Aapki saved personal memory (home station, shortcuts, preferences) clear kar di hai — ab fresh start kar sakte hain!"
@@ -377,6 +374,10 @@ def handle_memory_command(
             "stateUpdates": {"activeTopic": "MEMORY"},
             "memoryUpdates": {"resetAllMemory": True},
         }
+
+    # 2. Show Memory
+    if _SHOW_MEMORY_RE.search(text):
+        return _format_memory_summary(u_ctx, lang=lang, name_suffix=name_suffix)
 
     # 3. Forget Specific Field ("home station bhool jao", "Rajdhani filter hata do")
     if _FORGET_FIELD_RE.search(text) and not has_active_booking:
