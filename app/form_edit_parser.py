@@ -701,13 +701,41 @@ def extract_active_booking_form_action(
                 }
         return "BOOKING_FORM_CONFIRM", {"type": "CONFIRM_FORM"}
 
-    # 2a. Clear ALL passengers ("clear passengers", "sab passenger hata do", "sare hata do", "reset passengers")
+    # 2a. Clear ALL passengers ("sare passenger clear krdo", "clear passengers", "sab passenger hata do", "sabko delete krdo", "khali krdo")
     if re.search(
-        r"\b(?:clear|reset|remove|delete|hata|hatao)\s+(?:all|sab|sabhi|saare|sare)\s*(?:passengers?|pax)?\b"
-        r"|\b(?:all|sab|sabhi|saare|sare)\s+(?:passengers?|pax)?\s*(?:clear|reset|remove|delete|hata|hatao|hata\s*do)\b",
+        r"\b(?:clear|reset|remove|delete|hata|hatao|khali)\s+(?:all|sab|sabhi|saare|sare|sabko)?\s*(?:passengers?|pax|form)?\b"
+        r"|\b(?:all|sab|sabhi|saare|sare|sabko)\s+(?:passengers?|pax)?\s*(?:clear|reset|remove|delete|hata|hatao|khali)\b",
         lower,
-    ):
-        return "BOOKING_FORM_EDIT", {"type": "REPLACE_PASSENGERS", "passengers": [], "updates": {}}
+    ) and re.search(r"\b(?:all|sab|sabhi|saare|sare|sabko|clear|reset|empty|khali)\b", lower) and not re.search(r"\b(?:duplicate|duplicates|berth|food|khana|insurance|class|quota|train)\b", lower):
+        if re.search(r"\b(?:passenger|passengers|pax|sab|sabhi|saare|sare|sabko|all|form|list)\b", lower):
+            return "BOOKING_FORM_EDIT", {"type": "REPLACE_PASSENGERS", "passengers": [], "updates": {}, "clearedAll": True}
+
+    # 2a-2. Switch / Change Train while booking form is open ("train change kro", "train 12958 krdo", "2nd train lga do", "dusri train select kro")
+    if re.search(r"\b(?:train|gadi|gaadi)\b", lower) and re.search(
+        r"\b(?:change|badal|badlo|switch|dusri|doosri|other|another|aur|select|lga|laga|krdo|kardo|karo|kro|choose|dikhao)\b",
+        lower,
+    ) and not re.search(r"\b(?:se\s+[a-z]{2,}|to\s+[a-z]{2,}|split|2\s*pnr|kal|parso|tomorrow)\b", lower):
+        trn_num_m = re.search(r"\b(\d{5})\b", raw)
+        if trn_num_m:
+            return "BOOKING_FORM_SWITCH_TRAIN", {
+                "type": "SWITCH_TRAIN",
+                "trainNumber": trn_num_m.group(1),
+            }
+        ord_train_map = [
+            (r"\b(?:1st|first|pehli|pahli|1)\b", 0),
+            (r"\b(?:2nd|second|dusri|doosri|2)\b", 1),
+            (r"\b(?:3rd|third|teesri|tisri|3)\b", 2),
+            (r"\b(?:4th|fourth|chauthi|4)\b", 3),
+            (r"\b(?:5th|fifth|panchvi|5)\b", 4),
+        ]
+        if not re.search(r"\b(?:dusri\s+train\s+(?:dikhao|batao|change|chahiye|dekhni)|koi\s+aur\s+train)\b", lower):
+            for op, oidx in ord_train_map:
+                if re.search(op, lower):
+                    return "BOOKING_FORM_SWITCH_TRAIN", {
+                        "type": "SWITCH_TRAIN",
+                        "trainIndex": oidx,
+                    }
+        return "BOOKING_FORM_ASK_TRAIN", {"type": "ASK_TRAIN"}
 
     # 2b. Remove duplicate passengers ("duplicate hatao", "remove duplicate", "same naam hatao")
     if re.search(r"\b(duplicate|duplicates|double|same\s+passenger|same\s+name|same\s+naam)\b", lower) and re.search(
@@ -746,7 +774,7 @@ def extract_active_booking_form_action(
         updates["boardingStation"] = brd_m.group(1).upper()
         work_for_pax = work_for_pax[: brd_m.start()] + " " + work_for_pax[brd_m.end() :]
 
-    if re.search(r"\b(class|coach|badal|change|switch|krdo|kardo|karo|kro|set)\b", lower):
+    if re.search(r"\b(class|coach|badal|badlo|change|switch|krdo|kardo|karo|kro|set|lga|laga|me|mein)\b", lower):
         for pat, cls_code in _CLASS_PATTERNS:
             if cls_code == "SL" and not re.search(r"\b(class\s*sl|sl\s*class|sleeper|sliper|स्लीपर)\b", lower):
                 continue
@@ -756,7 +784,7 @@ def extract_active_booking_form_action(
                 work_for_pax = re.sub(pat, " ", work_for_pax, count=1, flags=re.IGNORECASE)
                 break
 
-    if re.search(r"\b(quota|senior\s*citizen|ladies|tatkal|general)\b", lower) and not re.search(
+    if re.search(r"\b(quota|quata|qota|senior\s*citizen|ladies|tatkal|general|tq|gn|ss|ld)\b", lower) and not re.search(
         r"\b(kya|kitne|rule|timing|kab)\b", lower
     ):
         if re.search(r"\b(ss|senior\s*citizen)\b", lower):
@@ -769,17 +797,45 @@ def extract_active_booking_form_action(
             updates["quota"] = "GN"
 
     if re.search(
-        r"\b(no\s*food|dont\s*want\s*food|don't\s*want\s*food|food\s*(?:nahi|nhi|mat|off|hata|remove)|khana\s*(?:nahi|nhi|mat))\b",
+        r"\b(?:no\s*(?:food|meal)|dont\s*want\s*(?:food|meal)|don't\s*want\s*(?:food|meal)|without\s*(?:food|meal)|bina\s*(?:food|khane|khana)|(?:food|meal|khana)\s*(?:nahi|nhi|nai|mat|off|hata|hatao|remove|cancel|band)|(?:nahi|nhi|mat)\s*(?:lena|chahiye|chaiye)\s*(?:food|meal|khana)|(?:food|meal|khana)\s*(?:nahi|nhi|mat)\s*(?:lena|chahiye|chaiye))\b",
         lower,
     ):
         updates["dontWantFood"] = True
-    elif re.search(r"\b(want\s*food|food\s*(?:chahiye|on|add|include)|khana\s*chahiye)\b", lower):
+        updates["foodChoice"] = "D"
+    elif re.search(r"\b(?:non[\s-]?veg)\b", lower):
         updates["dontWantFood"] = False
+        updates["foodChoice"] = "N"
+    elif re.search(r"\b(?:jain\s*(?:food|meal|khana)?)\b", lower):
+        updates["dontWantFood"] = False
+        updates["foodChoice"] = "J"
+    elif re.search(r"\b(?:veg\s*(?:food|meal|khana)?|want\s*(?:food|meal)|(?:food|meal|khana)\s*(?:chahiye|lena|on|add|include|laga))\b", lower):
+        updates["dontWantFood"] = False
+        updates["foodChoice"] = "V"
 
-    if re.search(r"\b(no\s*insurance|insurance\s*(?:off|nahi|nhi|hata|remove|mat|false))\b", lower):
+    if re.search(r"\b(no\s*insurance|insurance\s*(?:off|nahi|nhi|hata|remove|mat|false|band))\b", lower):
         updates["travelInsurance"] = False
-    elif re.search(r"\b(insurance\s*(?:on|chahiye|add|yes|true|laga))\b", lower):
+    elif re.search(r"\b(insurance\s*(?:on|chahiye|add|yes|true|laga|lena))\b", lower):
         updates["travelInsurance"] = True
+
+    if re.search(r"\bauto[\s-]?upgrade\s*(?:off|nahi|nhi|hata|remove|mat|false|band)\b", lower):
+        updates["autoUpgrade"] = False
+    elif re.search(r"\bauto[\s-]?upgrade\b", lower):
+        updates["autoUpgrade"] = True
+
+    if re.search(r"\bbook\s*if\s*confirm\s*(?:off|nahi|nhi|hata|remove|mat|false|band)\b", lower):
+        updates["bookIfConfirm"] = False
+    elif re.search(r"\b(?:book\s*if\s*confirm|sirf\s*confirm\s*ho\s*(?:to|tabhi)\s*book)\b", lower):
+        updates["bookIfConfirm"] = True
+
+    # Generic "class change kro" / "quota change kro" (when user didn't name which class/quota!)
+    if not updates.get("travelClass") and re.search(r"\b(?:class|coach)\b", lower) and re.search(
+        r"\b(?:change|badal|badlo|switch|karo|kro|krdo|kardo|dikhao|option|options)\b", lower
+    ):
+        return "BOOKING_FORM_ASK_CLASS", {"type": "ASK_CLASS"}
+    if not updates.get("quota") and re.search(r"\b(?:quota|quata|qota)\b", lower) and re.search(
+        r"\b(?:change|badal|badlo|switch|karo|kro|krdo|kardo|dikhao|option|options)\b", lower
+    ):
+        return "BOOKING_FORM_ASK_QUOTA", {"type": "ASK_QUOTA"}
 
     # 4. Extract passenger add/update/replace intent!
     target_idx = _extract_target_pax_index(lower)

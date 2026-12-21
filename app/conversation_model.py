@@ -1031,6 +1031,118 @@ class RailConversationModel:
                     "recommendedTrainNumber": None,
                     "recommendedClass": None,
                 }
+            if form_intent == "BOOKING_FORM_SWITCH_TRAIN":
+                sw_trn = form_action.get("trainNumber")
+                sw_idx = form_action.get("trainIndex")
+                sw_label = f"Train **{sw_trn}**" if sw_trn else f"Train **#{int(sw_idx or 0) + 1}**"
+                return {
+                    "handled": True,
+                    "intent": "BOOKING_FORM_SWITCH_TRAIN",
+                    "confidence": 0.99,
+                    "language": lang,
+                    "reply": (
+                        f"Done{name_suffix}! Booking form ko {sw_label} par switch kar raha hoon — aapke passengers aur mobile details safe rahengi! 🚆"
+                        if lang != "en"
+                        else f"Done{name_suffix}! Switching the booking form to {sw_label} while keeping your passengers & mobile intact! 🚆"
+                    ),
+                    "quickSuggestions": ["Class 3A krdo", "No food", "Confirm"],
+                    "suggestedChoices": [],
+                    "bookingAction": None,
+                    "bookingFormAction": form_action,
+                    "resultQaType": None,
+                    "responseSource": "booking_handoff",
+                    "recommendedTrainNumber": sw_trn,
+                    "recommendedClass": None,
+                }
+            if form_intent == "BOOKING_FORM_ASK_TRAIN":
+                avail_trains = (search_context or {}).get("trains") or []
+                cur_trn = str((active_booking_context or {}).get("trainNumber") or "")
+                lines = []
+                chips = []
+                for idx_t, tr in enumerate(avail_trains[:5], start=1):
+                    t_no = str(tr.get("trainNumber") or "")
+                    t_name = str(tr.get("trainName") or "")
+                    if not t_no:
+                        continue
+                    mark = " *(current)*" if t_no == cur_trn else ""
+                    lines.append(f"{idx_t}. **{t_no} {t_name}**{mark}")
+                    if t_no != cur_trn and len(chips) < 4:
+                        chips.append(f"Train {t_no} krdo")
+                if lines:
+                    ask_trn_reply = (
+                        f"Zaroor{name_suffix}! Kaunsi train par switch karna hai? (Passengers & mobile safe rahenge):\n"
+                        + "\n".join(lines)
+                        + "\nBas train number likhein (e.g. `train 12958 krdo`) ya neeche se tap karein:"
+                        if lang != "en"
+                        else f"Sure{name_suffix}! Which train should I switch the booking form to? (Passengers & mobile stay preserved):\n"
+                        + "\n".join(lines)
+                    )
+                else:
+                    ask_trn_reply = (
+                        f"Nayi train select karne ke liye 5-digit train number likhein (e.g. `train 12958 krdo`) ya naya route search karein (e.g. `Delhi se Jaipur kal 3A`)!"
+                        if lang != "en"
+                        else f"Type a 5-digit train number (e.g. `train 12958`) or search a new route!"
+                    )
+                return {
+                    "handled": True,
+                    "intent": "BOOKING_FORM_ASK_TRAIN",
+                    "confidence": 0.99,
+                    "language": lang,
+                    "reply": ask_trn_reply,
+                    "quickSuggestions": chips or ["Delhi se Jaipur kal 3A", "Confirm"],
+                    "suggestedChoices": [],
+                    "bookingAction": None,
+                    "bookingFormAction": None,
+                    "resultQaType": None,
+                    "responseSource": "booking_handoff",
+                    "recommendedTrainNumber": None,
+                    "recommendedClass": None,
+                }
+            if form_intent == "BOOKING_FORM_ASK_CLASS":
+                cur_cls = str((active_booking_context or {}).get("travelClass") or "3A")
+                cls_choices = [c for c in ["SL", "3E", "3A", "2A", "1A"] if c != cur_cls][:4]
+                return {
+                    "handled": True,
+                    "intent": "BOOKING_FORM_ASK_CLASS",
+                    "confidence": 0.99,
+                    "language": lang,
+                    "reply": (
+                        f"Abhi Class **{cur_cls}** selected hai{name_suffix}. Kis class me switch karna hai? Neeche se 1-tap karein ya seedha likhein (e.g. `class 2A krdo`):"
+                        if lang != "en"
+                        else f"Class **{cur_cls}** is currently selected{name_suffix}. Pick a class below or type e.g. `class 2A`:"
+                    ),
+                    "quickSuggestions": [f"Class {c} krdo" for c in cls_choices],
+                    "suggestedChoices": [],
+                    "bookingAction": None,
+                    "bookingFormAction": None,
+                    "resultQaType": None,
+                    "responseSource": "booking_handoff",
+                    "recommendedTrainNumber": None,
+                    "recommendedClass": None,
+                }
+            if form_intent == "BOOKING_FORM_ASK_QUOTA":
+                cur_q = str((active_booking_context or {}).get("quota") or "GN")
+                q_map = [("GN", "General"), ("TQ", "Tatkal"), ("SS", "Sr. Citizen"), ("LD", "Ladies")]
+                q_chips = [f"Quota {code} krdo" for code, _ in q_map if code != cur_q]
+                return {
+                    "handled": True,
+                    "intent": "BOOKING_FORM_ASK_QUOTA",
+                    "confidence": 0.99,
+                    "language": lang,
+                    "reply": (
+                        f"Abhi Quota **{cur_q}** selected hai{name_suffix}. Kaunsa quota lagana hai? (`GN` General · `TQ` Tatkal · `SS` Sr. Citizen · `LD` Ladies)"
+                        if lang != "en"
+                        else f"Quota **{cur_q}** is currently selected{name_suffix}. Which quota would you like? (`GN` General · `TQ` Tatkal · `SS` Sr. Citizen · `LD` Ladies)"
+                    ),
+                    "quickSuggestions": q_chips,
+                    "suggestedChoices": [],
+                    "bookingAction": None,
+                    "bookingFormAction": None,
+                    "resultQaType": None,
+                    "responseSource": "booking_handoff",
+                    "recommendedTrainNumber": None,
+                    "recommendedClass": None,
+                }
             if form_intent == "BOOKING_FORM_EDIT":
                 changes: list[str] = []
                 act_type = form_action.get("type")
@@ -1046,7 +1158,7 @@ class RailConversationModel:
                 elif act_type == "REPLACE_PASSENGERS":
                     new_p = form_action.get("passengers") or []
                     if not new_p:
-                        changes.append("Saare passengers clear kar diye")
+                        changes.append("Saare passengers clear kar diye (`undo` bolkar wapas la sakte hain)")
                     else:
                         names_str = ", ".join(
                             f"**{p['name']}** ({p.get('age') or '?'} {p.get('gender') or ''})".strip()
@@ -1091,13 +1203,21 @@ class RailConversationModel:
                         changes.append(f"Class **{upd['travelClass']}**")
                     if upd.get("quota"):
                         changes.append(f"Quota **{upd['quota']}**")
-                    if "dontWantFood" in upd:
-                        changes.append(
-                            "Food **No Food**" if upd["dontWantFood"] else "Food **Included**"
-                        )
+                    if "dontWantFood" in upd or upd.get("foodChoice"):
+                        fc_map = {"D": "No Food", "V": "Veg Meal", "N": "Non-Veg Meal", "J": "Jain Meal"}
+                        fc_lbl = fc_map.get(str(upd.get("foodChoice") or ""), "No Food" if upd.get("dontWantFood") else "Food Included")
+                        changes.append(f"Food **{fc_lbl}**")
                     if "travelInsurance" in upd:
                         changes.append(
                             "Travel Insurance **ON**" if upd["travelInsurance"] else "Travel Insurance **OFF**"
+                        )
+                    if "autoUpgrade" in upd:
+                        changes.append(
+                            "Auto Upgrade **ON**" if upd["autoUpgrade"] else "Auto Upgrade **OFF**"
+                        )
+                    if "bookIfConfirm" in upd:
+                        changes.append(
+                            "Book Only If Confirm **ON**" if upd["bookIfConfirm"] else "Book Only If Confirm **OFF**"
                         )
 
                 missing_hint = ""
