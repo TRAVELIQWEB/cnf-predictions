@@ -1033,6 +1033,60 @@ class RailConversationModel:
                     "recommendedTrainNumber": None,
                     "recommendedClass": None,
                 }
+            if form_intent == "BOOKING_FORM_MULTI_ACTION":
+                m_parts: list[str] = []
+                sw = form_action.get("switchTrain")
+                if isinstance(sw, dict):
+                    if sw.get("trainNumber"):
+                        m_parts.append(f"Train **{sw['trainNumber']}**")
+                    elif sw.get("trainIndex") is not None:
+                        m_parts.append(f"Train **#{int(sw['trainIndex']) + 1}**")
+                upd = form_action.get("updates") or {}
+                if isinstance(upd, dict):
+                    if upd.get("travelClass"):
+                        m_parts.append(f"Class **{upd['travelClass']}**")
+                    if upd.get("quota"):
+                        m_parts.append(f"Quota **{upd['quota']}**")
+                    if upd.get("boardingStation"):
+                        m_parts.append(f"Boarding **{upd['boardingStation']}**")
+                    if upd.get("mobile"):
+                        m_parts.append(f"Mobile **{upd['mobile']}**")
+                    if "dontWantFood" in upd or upd.get("foodChoice"):
+                        fc_map = {"D": "No Food", "V": "Veg Meal", "N": "Non-Veg Meal", "J": "Jain Meal"}
+                        m_parts.append(f"Food **{fc_map.get(str(upd.get('foodChoice') or ''), 'No Food' if upd.get('dontWantFood') else 'Food Included')}**")
+                    if "autoUpgrade" in upd:
+                        m_parts.append("Auto Upgrade **ON**" if upd["autoUpgrade"] else "Auto Upgrade **OFF**")
+                    if "bookIfConfirm" in upd:
+                        m_parts.append("Book If Confirm **ON**" if upd["bookIfConfirm"] else "Book If Confirm **OFF**")
+                    if "travelInsurance" in upd:
+                        m_parts.append("Insurance **ON**" if upd["travelInsurance"] else "Insurance **OFF**")
+                if form_action.get("clearAll"):
+                    m_parts.append("Saare passengers clear")
+                if form_action.get("dedup"):
+                    m_parts.append("Duplicates removed")
+                if form_action.get("removeIndices"):
+                    rm_lbls = [f"#{int(i) + 1}" for i in form_action["removeIndices"]]
+                    m_parts.append(f"Passenger {', '.join(rm_lbls)} removed")
+                summary_str = " · ".join(m_parts) if m_parts else "Form updated"
+                return {
+                    "handled": True,
+                    "intent": "BOOKING_FORM_MULTI_ACTION",
+                    "confidence": 0.99,
+                    "language": lang,
+                    "reply": (
+                        f"Done{name_suffix}! Ek hi saath apply kar diya ✅: {summary_str}. Sab sahi ho to **`confirm`** likh dein!"
+                        if lang != "en"
+                        else f"Done{name_suffix}! Applied all changes together ✅: {summary_str}. Type **`confirm`** when ready!"
+                    ),
+                    "quickSuggestions": ["Confirm", "Undo", "Edit form"],
+                    "suggestedChoices": [],
+                    "bookingAction": None,
+                    "bookingFormAction": form_action,
+                    "resultQaType": None,
+                    "responseSource": "booking_handoff",
+                    "recommendedTrainNumber": (sw.get("trainNumber") if isinstance(sw, dict) else None),
+                    "recommendedClass": upd.get("travelClass") if isinstance(upd, dict) else None,
+                }
             if form_intent == "BOOKING_FORM_SWITCH_TRAIN":
                 sw_trn = form_action.get("trainNumber")
                 sw_idx = form_action.get("trainIndex")

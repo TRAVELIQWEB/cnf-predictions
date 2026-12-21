@@ -177,6 +177,10 @@ class SearchParseResponse(BaseModel):
     onlyAvailable: bool
     timeOfDay: str
     sortBy: str
+    maxFare: int | None = None
+    departureAfterMinutes: int | None = None
+    departureBeforeMinutes: int | None = None
+    excludeTrainHints: list[str] = Field(default_factory=list)
     trainNumber: str | None = None
     trainNameHint: str | None = None
     matchedTrainName: str | None = None

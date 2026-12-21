@@ -351,6 +351,141 @@ def _resolve_month_token(tok: str, *, allow_fuzzy: bool) -> int | None:
     return best_mon
 
 
+def extract_max_fare(prompt: str) -> int | None:
+    """Extract optional budget/max-fare constraint ('under 1500', '₹2000 se kam', 'budget 1200', '1800 tak')."""
+    patterns = [
+        r"(?:under|below|less\s+than|max(?:\s+fare|\s+price|\s+budget)?|budget|within|upto|up\s+to)\s*(?:₹|rs\.?|inr)?\s*(\d{3,5})\b",
+        r"(?:₹|rs\.?|inr)\s*(\d{3,5})\s*(?:se\s+kam|ke\s+(?:andar|neeche|niche)|tak|or\s+less|max)\b",
+        r"\b(\d{3,5})\s*(?:rupaye|rupees|rs\.?|₹)?\s*(?:se\s+kam|ke\s+(?:andar|neeche|niche)|tak\s+(?:fare|price|kiraya|budget)|tak\s+ka)\b",
+        r"(?:fare|price|kiraya)\s*(?:<=|<|under|below|max)?\s*(?:₹|rs\.?)?\s*(\d{3,5})\b",
+    ]
+    for pat in patterns:
+        m = re.search(pat, prompt, re.IGNORECASE)
+        if m:
+            val = int(m.group(1))
+            if 100 <= val <= 25000:
+                return val
+    return None
+
+
+def _parse_clock_to_minutes(hour_s: str, min_s: str | None, meridiem: str | None, period_hint: str = "") -> int | None:
+    try:
+        h = int(hour_s)
+        mi = int(min_s) if min_s else 0
+    except ValueError:
+        return None
+    if not (0 <= h <= 24 and 0 <= mi <= 59):
+        return None
+    mer = (meridiem or "").strip().lower()
+    ph = (period_hint or "").strip().lower()
+    if mer == "pm" and h < 12:
+        h += 12
+    elif mer == "am" and h == 12:
+        h = 0
+    elif not mer and h <= 12:
+        if ph in {"raat", "rat", "night", "shaam", "sham", "evening"} and h < 12:
+            h += 12
+        elif ph in {"dopahar", "afternoon"} and h < 12 and h <= 5:
+            h += 12
+        elif ph in {"subah", "morning"} and h == 12:
+            h = 0
+    if h == 24 and mi == 0:
+        return 1440
+    return h * 60 + mi if 0 <= h <= 23 else None
+
+
+def extract_departure_time_window(prompt: str) -> tuple[int | None, int | None]:
+    """Extract exact departure time constraints in minutes from midnight (0..1440).
+    Supports:
+      - 'raat 8 baje ke baad', 'after 8 pm', 'after 20:00', '8 pm ke baad'
+      - 'before 10 pm', '10 baje se pehle', 'subah 11 se pehle'
+      - 'subah 6 se 11 ke beech', 'between 6 am and 11 am', '6pm to 10pm', 'shaam 5 se raat 10'
+    """
+    after_min: int | None = None
+    before_min: int | None = None
+
+    # 1. Range: "between 6 am and 11 am", "subah 6 se 11 ke beech", "6pm to 10pm", "shaam 5 se raat 10"
+    m_range = re.search(
+        r"(?:between\s+)?(?:(subah|morning|dopahar|afternoon|shaam|sham|evening|raat|rat|night)\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm|baje)?\s*(?:se|to|-|and)\s*(?:(subah|morning|dopahar|afternoon|shaam|sham|evening|raat|rat|night)\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm|baje)?(?:\s*ke\s*beech|\s*ke\s*bich)?\b",
+        prompt,
+        re.IGNORECASE,
+    )
+    if m_range:
+        p1, h1, mi1, mer1, p2, h2, mi2, mer2 = m_range.groups()
+        # Require at least one explicit time cue (am/pm/baje/period) so we don't confuse "2 to 5" or dates
+        if any([p1, p2, mer1, mer2]):
+            m1_val = _parse_clock_to_minutes(
+                h1, mi1, mer1 if (mer1 or "").lower() in {"am", "pm"} else None, p1 or ""
+            )
+            m2_val = _parse_clock_to_minutes(
+                h2, mi2, mer2 if (mer2 or "").lower() in {"am", "pm"} else None, p2 or p1 or ""
+            )
+            if m1_val is not None and m2_val is not None:
+                return m1_val, m2_val
+
+    # 2. After: "raat 8 baje ke baad", "after 8 pm", "after 20:00", "8pm ke baad"
+    m_after_en = re.search(
+        r"\bafter\s+(?:(subah|morning|shaam|sham|evening|raat|rat|night)\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm|baje)?\b",
+        prompt,
+        re.IGNORECASE,
+    )
+    m_after_hi = re.search(
+        r"\b(?:(subah|morning|dopahar|afternoon|shaam|sham|evening|raat|rat|night)\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm|baje)\s*(?:ke\s+baad|k\s+baad|baad)\b",
+        prompt,
+        re.IGNORECASE,
+    )
+    m_a = m_after_en or m_after_hi
+    if m_a:
+        ph, h_s, mi_s, mer = m_a.groups()
+        if ph or mi_s or mer:
+            after_min = _parse_clock_to_minutes(h_s, mi_s, mer if mer and mer.lower() in {"am", "pm"} else None, ph or "")
+
+    # 3. Before: "before 10 pm", "10 baje se pehle", "subah 11 se pehle"
+    m_before_en = re.search(
+        r"\bbefore\s+(?:(subah|morning|shaam|sham|evening|raat|rat|night)\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm|baje)?\b",
+        prompt,
+        re.IGNORECASE,
+    )
+    m_before_hi = re.search(
+        r"\b(?:(subah|morning|dopahar|afternoon|shaam|sham|evening|raat|rat|night)\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm|baje)?\s*(?:se\s+(?:pehle|pahle)|tak\s+(?:nikalne|chhootne|departure))\b",
+        prompt,
+        re.IGNORECASE,
+    )
+    m_b = m_before_en or m_before_hi
+    if m_b:
+        ph, h_s, mi_s, mer = m_b.groups()
+        if ph or mi_s or mer:
+            before_min = _parse_clock_to_minutes(h_s, mi_s, mer if mer and mer.lower() in {"am", "pm"} else None, ph or "")
+
+    return after_min, before_min
+
+
+def extract_exclude_train_hints(prompt: str) -> list[str]:
+    """Extract trains/categories user explicitly wants to EXCLUDE ('rajdhani chhod kar', 'without duronto', 'no shatabdi')."""
+    known_cats = (
+        "vande bharat", "garib rath", "humsafar", "tejas", "rajdhani",
+        "shatabdi", "duronto", "jan shatabdi", "superfast", "special", "sampark kranti",
+    )
+    excluded: list[str] = []
+    low = prompt.lower()
+    for cat in known_cats:
+        if re.search(
+            rf"(?:\b(?:without|except|no|avoid|skip|not|bina)\s+(?:[a-z]+\s+){{0,2}}{re.escape(cat)}\b|\b{re.escape(cat)}(?:\s+(?:aur|and|ya)\s+[a-z]+)?\s+(?:chhod\s*kar|chod\s*kar|chhodke|chodke|mat\s+dikha\w*|nahi\s+chahiye|nhi\s+chahiye|hata\s*kar)\b)",
+            low,
+        ):
+            if cat not in excluded:
+                excluded.append(cat)
+    # Also support excluding explicit 5-digit train numbers ("without 12952", "12952 chhod kar")
+    for m_ex in re.finditer(
+        r"(?:\b(?:without|except|no|avoid|skip)\s+(\d{5})\b|\b(\d{5})\s+(?:chhod\s*kar|chod\s*kar|chhodke|mat\s+dikha\w*|nahi)\b)",
+        low,
+    ):
+        tno = m_ex.group(1) or m_ex.group(2)
+        if tno and tno not in excluded:
+            excluded.append(tno)
+    return excluded
+
+
 def extract_date_from_prompt(
     prompt: str,
     now_ist: datetime,
@@ -1351,6 +1486,17 @@ class RailSearchNLUModel:
                 train_name_hint = cat_hint
                 matched_train_name = cat_hint.title()
 
+        # 4.5. Multi-Parameter Advanced Constraints (maxFare, exact departure clock window, excludeTrainHints)
+        max_fare = extract_max_fare(prompt_without_pax)
+        dep_after_min, dep_before_min = extract_departure_time_window(prompt_without_pax)
+        exclude_train_hints = extract_exclude_train_hints(prompt_without_pax)
+        if train_name_hint and any(ex in train_name_hint.lower() for ex in exclude_train_hints):
+            train_name_hint = None
+            matched_train_name = None
+            matched_train_numbers = []
+        if train_number and train_number in exclude_train_hints:
+            train_number = None
+
         # 5. Geo Nearby Stations & Corridor Connecting Hubs
         nearby_from: list[dict[str, Any]] = []
         nearby_to: list[dict[str, Any]] = []
@@ -1422,6 +1568,10 @@ class RailSearchNLUModel:
             "onlyAvailable": only_available,
             "timeOfDay": time_of_day,
             "sortBy": sort_by,
+            "maxFare": max_fare,
+            "departureAfterMinutes": dep_after_min,
+            "departureBeforeMinutes": dep_before_min,
+            "excludeTrainHints": exclude_train_hints,
             "trainNumber": train_number,
             "trainNameHint": train_name_hint,
             "matchedTrainName": matched_train_name,

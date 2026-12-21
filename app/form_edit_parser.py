@@ -701,57 +701,8 @@ def extract_active_booking_form_action(
                 }
         return "BOOKING_FORM_CONFIRM", {"type": "CONFIRM_FORM"}
 
-    # 2a. Clear ALL passengers ("sare passenger clear krdo", "clear passengers", "sab passenger hata do", "sabko delete krdo", "khali krdo")
-    if re.search(
-        r"\b(?:clear|reset|remove|delete|hata|hatao|khali)\s+(?:all|sab|sabhi|saare|sare|sabko)?\s*(?:passengers?|pax|form)?\b"
-        r"|\b(?:all|sab|sabhi|saare|sare|sabko)\s+(?:passengers?|pax)?\s*(?:clear|reset|remove|delete|hata|hatao|khali)\b",
-        lower,
-    ) and re.search(r"\b(?:all|sab|sabhi|saare|sare|sabko|clear|reset|empty|khali)\b", lower) and not re.search(r"\b(?:duplicate|duplicates|berth|food|khana|insurance|class|quota|train)\b", lower):
-        if re.search(r"\b(?:passenger|passengers|pax|sab|sabhi|saare|sare|sabko|all|form|list)\b", lower):
-            return "BOOKING_FORM_EDIT", {"type": "REPLACE_PASSENGERS", "passengers": [], "updates": {}, "clearedAll": True}
-
-    # 2a-2. Switch / Change Train while booking form is open ("train change kro", "train 12958 krdo", "2nd train lga do", "dusri train select kro")
-    if re.search(r"\b(?:train|gadi|gaadi)\b", lower) and re.search(
-        r"\b(?:change|badal|badlo|switch|dusri|doosri|other|another|aur|select|lga|laga|krdo|kardo|karo|kro|choose|dikhao)\b",
-        lower,
-    ) and not re.search(r"\b(?:se\s+[a-z]{2,}|to\s+[a-z]{2,}|split|2\s*pnr|kal|parso|tomorrow)\b", lower):
-        trn_num_m = re.search(r"\b(\d{5})\b", raw)
-        if trn_num_m:
-            return "BOOKING_FORM_SWITCH_TRAIN", {
-                "type": "SWITCH_TRAIN",
-                "trainNumber": trn_num_m.group(1),
-            }
-        ord_train_map = [
-            (r"\b(?:1st|first|pehli|pahli|1)\b", 0),
-            (r"\b(?:2nd|second|dusri|doosri|2)\b", 1),
-            (r"\b(?:3rd|third|teesri|tisri|3)\b", 2),
-            (r"\b(?:4th|fourth|chauthi|4)\b", 3),
-            (r"\b(?:5th|fifth|panchvi|5)\b", 4),
-        ]
-        if not re.search(r"\b(?:dusri\s+train\s+(?:dikhao|batao|change|chahiye|dekhni)|koi\s+aur\s+train)\b", lower):
-            for op, oidx in ord_train_map:
-                if re.search(op, lower):
-                    return "BOOKING_FORM_SWITCH_TRAIN", {
-                        "type": "SWITCH_TRAIN",
-                        "trainIndex": oidx,
-                    }
-        return "BOOKING_FORM_ASK_TRAIN", {"type": "ASK_TRAIN"}
-
-    # 2b. Remove duplicate passengers ("duplicate hatao", "remove duplicate", "same naam hatao")
-    if re.search(r"\b(duplicate|duplicates|double|same\s+passenger|same\s+name|same\s+naam)\b", lower) and re.search(
-        r"\b(remove|delete|hata|hatao|fix|thik|theek|clean|clear|drop)\b",
-        lower,
-    ):
-        return "BOOKING_FORM_EDIT", {"type": "DEDUP_PASSENGERS"}
-
-    # 2c. Remove 1 or more passengers by index, ordinal, or name ("remove passenger 2 and 3", "2nd aur 3rd hata do", "Rohit ko hata do")
-    rem_indices = _extract_multiple_remove_indices(lower, live_pax)
-    if rem_indices:
-        if len(rem_indices) == 1:
-            return "BOOKING_FORM_EDIT", {"type": "REMOVE_PASSENGER", "index": rem_indices[0]}
-        return "BOOKING_FORM_EDIT", {"type": "REMOVE_PASSENGERS", "indices": rem_indices}
-
-    # 3. Extract non-passenger form-level fields (mobile, boarding, class, quota, food, insurance)
+    # 2. Extract ALL form-level fields FIRST so compound multi-action commands work atomically!
+    #    (e.g. "train 12249 krdo, class 2A krdo, no food aur passenger 2 hata do")
     updates: dict[str, Any] = {}
     work_for_pax = raw
 
@@ -826,6 +777,81 @@ def extract_active_booking_form_action(
         updates["bookIfConfirm"] = False
     elif re.search(r"\b(?:book\s*if\s*confirm|sirf\s*confirm\s*ho\s*(?:to|tabhi)\s*book)\b", lower):
         updates["bookIfConfirm"] = True
+
+    # 2a. Detect Train Switch ("train 12958 krdo", "2nd train lga do", "train change kro")
+    switch_train: dict[str, Any] | None = None
+    ask_train = False
+    if re.search(r"\b(?:train|gadi|gaadi)\b", lower) and re.search(
+        r"\b(?:change|badal|badlo|switch|dusri|doosri|other|another|aur|select|lga|laga|krdo|kardo|karo|kro|choose|dikhao)\b",
+        lower,
+    ) and not re.search(r"\b(?:se\s+[a-z]{2,}|to\s+[a-z]{2,}|split|2\s*pnr|kal|parso|tomorrow)\b", lower):
+        trn_num_m = re.search(r"\b(\d{5})\b", raw)
+        if trn_num_m:
+            switch_train = {"trainNumber": trn_num_m.group(1)}
+        else:
+            ord_train_map = [
+                (r"\b(?:1st|first|pehli|pahli)\s+train\b", 0),
+                (r"\b(?:2nd|second|dusri|doosri)\s+train\b", 1),
+                (r"\b(?:3rd|third|teesri|tisri)\s+train\b", 2),
+                (r"\b(?:4th|fourth|chauthi)\s+train\b", 3),
+                (r"\b(?:5th|fifth|panchvi)\s+train\b", 4),
+            ]
+            if not re.search(r"\b(?:dusri\s+train\s+(?:dikhao|batao|change|chahiye|dekhni)|koi\s+aur\s+train)\b", lower):
+                for op, oidx in ord_train_map:
+                    if re.search(op, lower):
+                        switch_train = {"trainIndex": oidx}
+                        break
+            if switch_train is None:
+                ask_train = True
+
+    # 2b. Detect Clear ALL passengers / Dedup / Remove specific passengers
+    clear_all_pax = bool(
+        re.search(
+            r"\b(?:clear|reset|remove|delete|hata|hatao|khali)\s+(?:all|sab|sabhi|saare|sare|sabko)\s*(?:passengers?|pax|form)?\b"
+            r"|\b(?:all|sab|sabhi|saare|sare|sabko)\s+(?:passengers?|pax)\s*(?:clear|reset|remove|delete|hata|hatao|khali)\b"
+            r"|\b(?:clear|reset)\s+(?:passengers?|pax)\b|\bform\s+khali\b",
+            lower,
+        )
+    )
+    dedup_pax = bool(
+        re.search(r"\b(duplicate|duplicates|double|same\s+passenger|same\s+name|same\s+naam)\b", lower)
+        and re.search(r"\b(remove|delete|hata|hatao|fix|thik|theek|clean|clear|drop)\b", lower)
+    )
+    rem_indices = [] if clear_all_pax else _extract_multiple_remove_indices(lower, live_pax)
+
+    # 2c. Compound MULTI_ACTION resolution (when 2+ distinct actions appear in one message!)
+    compound_count = (
+        (1 if switch_train else 0)
+        + (1 if (clear_all_pax or dedup_pax or rem_indices) else 0)
+        + (1 if updates else 0)
+    )
+    if compound_count >= 2:
+        multi_payload: dict[str, Any] = {"type": "MULTI_ACTION"}
+        if switch_train:
+            multi_payload["switchTrain"] = switch_train
+        if updates:
+            multi_payload["updates"] = updates
+        if clear_all_pax:
+            multi_payload["clearAll"] = True
+        if dedup_pax:
+            multi_payload["dedup"] = True
+        if rem_indices:
+            multi_payload["removeIndices"] = rem_indices
+        return "BOOKING_FORM_MULTI_ACTION", multi_payload
+
+    # Single-action fast returns (100% backward compatible!)
+    if switch_train:
+        return "BOOKING_FORM_SWITCH_TRAIN", {"type": "SWITCH_TRAIN", **switch_train}
+    if ask_train and not updates:
+        return "BOOKING_FORM_ASK_TRAIN", {"type": "ASK_TRAIN"}
+    if clear_all_pax:
+        return "BOOKING_FORM_EDIT", {"type": "REPLACE_PASSENGERS", "passengers": [], "updates": {}, "clearedAll": True}
+    if dedup_pax:
+        return "BOOKING_FORM_EDIT", {"type": "DEDUP_PASSENGERS"}
+    if rem_indices:
+        if len(rem_indices) == 1:
+            return "BOOKING_FORM_EDIT", {"type": "REMOVE_PASSENGER", "index": rem_indices[0]}
+        return "BOOKING_FORM_EDIT", {"type": "REMOVE_PASSENGERS", "indices": rem_indices}
 
     # Generic "class change kro" / "quota change kro" (when user didn't name which class/quota!)
     if not updates.get("travelClass") and re.search(r"\b(?:class|coach)\b", lower) and re.search(
