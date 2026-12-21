@@ -1,5 +1,4 @@
 import hmac
-import json
 import logging
 import os
 import re
@@ -15,22 +14,15 @@ os.environ.setdefault("MKL_NUM_THREADS", "1")
 
 import pandas as pd
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
-from fastapi.responses import StreamingResponse
 
 from app.config import (
     API_KEY,
     APP_ENV,
     CONVERSATION_MODEL_PATH,
-    LOCAL_LLM_MAX_CONCURRENCY,
-    LOCAL_LLM_MODEL,
-    LOCAL_LLM_TATKAL_BYPASS,
-    LOCAL_LLM_TIMEOUT_SECONDS,
-    LOCAL_LLM_URL,
     MODEL_PATH,
     SEARCH_MODEL_PATH,
 )
 from app.conversation_store import ConversationModelStore
-from app.local_llm_client import LocalLLMClient
 from app.converter import convert_prediction_fields, is_closed_booking_status
 from app.features import (
     availability_request_to_features,
@@ -47,7 +39,6 @@ from app.schemas import (
     ChatConverseResponse,
     ChatDispatchRequest,
     ChatDispatchResponse,
-    ChatLlmStreamRequest,
     ChatModelInfoResponse,
     ModelInfoResponse,
     ModelReloadResponse,
@@ -105,13 +96,6 @@ def create_app(
     application.state.model_store = store
     application.state.search_model_store = search_store
     application.state.conversation_model_store = conv_store
-    application.state.local_llm_client = LocalLLMClient(
-        base_url=LOCAL_LLM_URL,
-        model=LOCAL_LLM_MODEL,
-        timeout_seconds=LOCAL_LLM_TIMEOUT_SECONDS,
-        max_concurrency=LOCAL_LLM_MAX_CONCURRENCY,
-        tatkal_bypass=LOCAL_LLM_TATKAL_BYPASS,
-    )
 
     async def require_api_key(
         x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
@@ -508,9 +492,6 @@ def create_app(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="No trained conversation model is loaded",
             )
-        llm_client: LocalLLMClient | None = getattr(
-            request.app.state, "local_llm_client", None
-        )
         s_store_pre: SearchModelStore | None = getattr(
             request.app.state, "search_model_store", None
         )
@@ -528,8 +509,6 @@ def create_app(
             search_context=payload.searchContext,
             active_booking_context=payload.activeBookingContext,
             user_context=payload.userContext,
-            local_llm_client=llm_client,
-            allow_llm_stream=payload.allowLlmStream,
             station_index=station_idx,
         )
         return ChatConverseResponse(**res)
@@ -552,9 +531,6 @@ def create_app(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="No trained conversation model is loaded",
             )
-        llm_client: LocalLLMClient | None = getattr(
-            request.app.state, "local_llm_client", None
-        )
         s_store_pre: SearchModelStore | None = getattr(
             request.app.state, "search_model_store", None
         )
@@ -572,8 +548,6 @@ def create_app(
             search_context=payload.searchContext,
             active_booking_context=payload.activeBookingContext,
             user_context=payload.userContext,
-            local_llm_client=llm_client,
-            allow_llm_stream=payload.allowLlmStream,
             station_index=station_idx,
         )
         parsed_search: dict[str, Any] | None = None
@@ -652,23 +626,6 @@ def create_app(
                                     "Delhi se Mumbai kal 3A split 2 pnr",
                                 ],
                             }
-                        elif llm_client is not None and llm_client.enabled and payload.allowLlmStream:
-                            res = {
-                                **res,
-                                "handled": True,
-                                "intent": "OFF_TOPIC_UNKNOWN",
-                                "responseSource": "local_llm_stream_pending",
-                                "reply": "Sorry, ye mujhe clearly samajh nahi aaya 😊",
-                                "quickSuggestions": (
-                                    ["Agla din check karo", "Split option check kro", "Book"]
-                                    if payload.hasPreviousResults
-                                    else [
-                                        "Delhi se Jaipur kal 3A",
-                                        "Delhi se Mumbai kal 3A split 2 pnr",
-                                        "Weekend trip suggest karo",
-                                    ]
-                                ),
-                            }
                         else:
                             res = {
                                 **res,
@@ -687,45 +644,6 @@ def create_app(
                             }
                     parsed_search = None
         return ChatDispatchResponse(**res, parsedSearch=parsed_search)
-
-    @application.post(
-        "/v1/chat/llm-stream",
-        tags=["chat"],
-        dependencies=[Depends(require_api_key)],
-    )
-    def chat_llm_stream(
-        payload: ChatLlmStreamRequest,
-        request: Request,
-    ) -> StreamingResponse:
-        """Streams real token-by-token deltas from local Ollama Qwen2.5-3B (`stream: true`)."""
-        llm_client: LocalLLMClient | None = getattr(
-            request.app.state, "local_llm_client", None
-        )
-
-        def _event_gen():
-            # Flush SSE headers immediately so reverse proxies & Axios enter streaming mode at 0ms
-            yield ": open\n\n"
-            parts: list[str] = []
-            if llm_client is not None and llm_client.enabled:
-                for delta in llm_client.stream_casual_reply(
-                    prompt=payload.prompt,
-                    user_name=payload.userName or "",
-                    language=payload.language or "hinglish",
-                    recent_turns=[t.model_dump() for t in payload.recentTurns],
-                    active_route_label=payload.previousRouteLabel,
-                ):
-                    parts.append(delta)
-                    yield f"event: token\ndata: {json.dumps({'delta': delta}, ensure_ascii=False)}\n\n"
-            yield f"event: done\ndata: {json.dumps({'reply': ''.join(parts).strip()}, ensure_ascii=False)}\n\n"
-
-        return StreamingResponse(
-            _event_gen(),
-            media_type="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache, no-transform",
-                "X-Accel-Buffering": "no",
-            },
-        )
 
     return application
 
