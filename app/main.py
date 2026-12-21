@@ -566,25 +566,42 @@ def create_app(
         if not res.get("handled"):
             s_store: SearchModelStore = request.app.state.search_model_store
             if s_store.ready:
+                from app.memory_dialogue_engine import (
+                    apply_memory_to_parsed_search,
+                    expand_personal_aliases,
+                )
+
                 prev_ctx = (
                     payload.previousContext.model_dump()
                     if payload.previousContext is not None
                     else None
                 )
+                effective_prompt = str(res.get("resolvedPrompt") or payload.prompt)
+                effective_prompt, alias_applied = expand_personal_aliases(
+                    effective_prompt, payload.userContext
+                )
                 parsed_search = s_store.parse(
-                    payload.prompt,
+                    effective_prompt,
                     previous_context=prev_ctx,
                     nearby_radius_km=payload.nearbyRadiusKm,
                     nearby_limit=payload.nearbyLimit,
                     corridor_hub_limit=payload.corridorHubLimit,
                 )
+                if alias_applied:
+                    parsed_search["memoryApplied"] = alias_applied
+                parsed_search = apply_memory_to_parsed_search(
+                    parsed_search,
+                    effective_prompt,
+                    payload.userContext,
+                    station_idx,
+                )
                 # Final Zero-False-Positive Station-Authenticity Gate:
                 # If search_nlu couldn't verify BOTH stations as authentic Indian railway stations
                 # (e.g. random English/Hinglish sentences like "monday to friday", "dil se shukriya",
                 # "compare iphone to samsung", "story from ramayana to mahabharata"),
-                # redirect cleanly to Local LLM streaming instead of hitting IRCTC!
+                # redirect cleanly instead of hitting IRCTC!
                 is_authentic = s_store.is_authentic_route_pair(
-                    payload.prompt,
+                    effective_prompt,
                     parsed_search,
                     previous_context=prev_ctx,
                 )

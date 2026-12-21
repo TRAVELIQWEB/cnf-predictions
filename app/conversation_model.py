@@ -16,6 +16,14 @@ from app.form_edit_parser import (
     extract_active_booking_form_action,
     format_live_booking_snapshot,
 )
+from app.memory_dialogue_engine import (
+    build_context_anchored_fallback,
+    expand_personal_aliases,
+    extract_passive_memory_updates,
+    handle_memory_command,
+    resolve_anaphora_or_episode_followup,
+    resolve_pending_slot_continuation,
+)
 from app.messy_normalizer import has_messy_route_signal, normalize_messy_rail_prompt
 from app.portable_nlp import PortableLinearClassifier, PortableWordCharVectorizer
 from app.prompt_doctor import diagnose_failed_prompt, diagnose_invalid_calendar_date
@@ -826,12 +834,15 @@ class RailConversationModel:
         u_ctx = user_context if isinstance(user_context, dict) else {}
         u_behavior = u_ctx.get("behavior") if isinstance(u_ctx.get("behavior"), dict) else {}
         u_state = u_ctx.get("sessionState") if isinstance(u_ctx.get("sessionState"), dict) else {}
-        tone_style = str(u_behavior.get("toneStyle") or "friendly")
-        pref_lang = str(u_behavior.get("preferredLanguage") or "").lower()
+        u_memory = u_ctx.get("memoryFacts") if isinstance(u_ctx.get("memoryFacts"), dict) else {}
+        tone_style = str(u_memory.get("explicitStyle") or u_behavior.get("toneStyle") or "friendly")
+        pref_lang = str(u_memory.get("explicitLanguage") or u_behavior.get("preferredLanguage") or "").lower()
 
         lang = _detect_language(raw, turns)
-        # Honor learned user preferredLanguage on short/ambiguous ASCII commands ("edit", "book", "1", "ok")
-        if (
+        # Honor explicit language lock or learned preferredLanguage on short/ambiguous ASCII commands
+        if u_memory.get("explicitLanguage") in {"hinglish", "hi", "en", "mr"}:
+            lang = str(u_memory["explicitLanguage"])
+        elif (
             lang == "en"
             and pref_lang in {"hinglish", "hi", "mr"}
             and len(raw.split()) <= 2
@@ -1417,6 +1428,30 @@ class RailConversationModel:
                 "stateUpdates": None,
             }
 
+        # 0.05. Layer 1 — Explicit Long-Term User Memory Commands (Show / Remember / Forget / Clear)
+        mem_cmd_res = handle_memory_command(
+            raw,
+            u_ctx=u_ctx,
+            station_index=station_index,
+            lang=lang,
+            name_suffix=name_suffix,
+            has_active_booking=bool(
+                active_booking_context and active_booking_context.get("trainNumber")
+            ),
+        )
+        if mem_cmd_res:
+            return mem_cmd_res
+
+        # 0.06. Layer 2 — Pending-Slot Multi-Turn Continuation (State->City, Partial Route, Train->Route)
+        slot_cont_res = resolve_pending_slot_continuation(
+            raw,
+            u_state=u_state,
+            station_index=station_index,
+            lang=lang,
+        )
+        if slot_cont_res:
+            return slot_cont_res
+
         # 0.1. Non-PNR Transaction / Order ID / Invalid Numeric Code Guard (NEVER send random IDs to Ollama!)
         stripped_single = raw.strip()
         if (
@@ -1576,7 +1611,15 @@ class RailConversationModel:
                 "responseSource": "conversation_model",
                 "recommendedTrainNumber": None,
                 "recommendedClass": None,
-                "stateUpdates": None,
+                "stateUpdates": {
+                    "mode": "CLARIFYING_CITY",
+                    "pendingSlot": "CITY_IN_STATE",
+                    "pendingOrigin": origin_hint or None,
+                    "pendingStateName": st_name,
+                    "pendingStateCities": st_cities[:5],
+                    "activeTopic": "STATE_CITY_CLARIFY",
+                    "lastQuestionAsked": f"Pick destination city in {st_name}",
+                },
             }
 
         # 0.25. Smart Prompt Doctor Pre-Search Guard (Zero-LLM, ~5ms):
@@ -1671,6 +1714,39 @@ class RailConversationModel:
                     },
                 }
 
+        # 0.7. Layer 3 & 4 — Episodic Past-Chat Recall, Anaphora ("uska timing / pehli wali ka route"), & Smart Context Ack ("ok / haan / theek hai")
+        layered_followup = resolve_anaphora_or_episode_followup(
+            raw,
+            u_ctx=u_ctx,
+            u_state=u_state,
+            search_context=search_context,
+            active_booking_context=active_booking_context,
+            has_previous_results=has_previous_results,
+            previous_route_label=previous_route_label,
+            lang=lang,
+            name_suffix=name_suffix,
+        )
+        if layered_followup:
+            return layered_followup
+
+        # Prepare personal-alias expansion & home-station destination proof for Gate 2
+        alias_expanded_raw, _alias_hits = expand_personal_aliases(raw, u_ctx)
+        has_home_dest_proof = bool(
+            u_memory.get("homeStation")
+            and re.search(
+                r"\b(?:jana|jaana|bhejna|train|ticket|3a|2a|1a|sl|confirm|kal|parso|aaj|tomorrow)\b",
+                alias_expanded_raw,
+                re.IGNORECASE,
+            )
+            and station_index is not None
+            and any(
+                (st_h is not None and sc_h >= 0.88 and st_h.code != str(u_memory.get("homeStation")).upper())
+                for tok_h in re.findall(r"[A-Za-z]{3,16}", alias_expanded_raw)
+                if tok_h.lower() not in {"kal", "parso", "aaj", "tomorrow", "today", "train", "trains", "ticket", "confirm", "jana", "jaana", "hai", "bhejna", "chahiye", "dekho", "dikhao", "mujhe", "mera", "home", "station", "book", "split", "tatkal"}
+                for st_h, sc_h in [station_index.resolve_station(tok_h)]
+            )
+        )
+
         # 1. Fast exact greeting & self-identity / how-it-works / capabilities / human Q&A checks
         if _GREETING_EXACT_RE.match(raw):
             intent, conf = "GREETING", 0.99
@@ -1691,7 +1767,11 @@ class RailConversationModel:
         ):
             intent, conf = "BOOK_COMMAND", 0.97
         # Gate 2: Positive Search Proof -> hand to search pipeline ONLY when positive railway proof exists!
-        elif _has_positive_search_proof(raw, has_previous_results, station_index):
+        elif (
+            _has_positive_search_proof(alias_expanded_raw, has_previous_results, station_index)
+            or has_home_dest_proof
+        ):
+            passive_mu, _ = extract_passive_memory_updates(raw, station_index)
             return {
                 "handled": False,
                 "intent": "TRAIN_SEARCH",
@@ -1706,6 +1786,7 @@ class RailConversationModel:
                 "responseSource": "router",
                 "recommendedTrainNumber": None,
                 "recommendedClass": None,
+                "memoryUpdates": passive_mu or None,
             }
         else:
             intent, conf = self.predict_intent(raw)
@@ -1713,7 +1794,7 @@ class RailConversationModel:
         # Converse-by-Default Guard: NEVER route ML-predicted TRAIN_SEARCH unless Positive Proof exists!
         # (Guarantees "hy hello", "wait 1 min", "customer gussa hai", random text NEVER re-search old route!)
         if intent == "TRAIN_SEARCH":
-            if _has_positive_search_proof(raw, has_previous_results, station_index):
+            if _has_positive_search_proof(alias_expanded_raw, has_previous_results, station_index) or has_home_dest_proof:
                 return {
                     "handled": False,
                     "intent": "TRAIN_SEARCH",
@@ -2633,46 +2714,23 @@ class RailConversationModel:
                     response_source = "conversation_model"
                 else:
                     intent = "OFF_TOPIC_UNKNOWN"
-                    if has_previous_results and previous_route_label:
-                        if lang == "en":
-                            reply = (
-                                f"Got it{name_suffix} 😊 I didn't quite catch that as a train filter — "
-                                f"do you want to update **{previous_route_label}** (like `next day`, `split`, `tatkal`, `book`), or ask something else?"
-                            )
-                        else:
-                            reply = (
-                                f"Samajh nahi aaya{name_suffix} 😊 — kya aap **{previous_route_label}** par koi change dekhna chahte hain "
-                                f"(jaise `agla din`, `split`, `tatkal`, `book`), ya koi aur sawaal hai?"
-                            )
-                        quick_suggestions = [
-                            "Agla din check karo",
-                            "Split option check kro",
-                            "Book",
-                            "Sabse fast train kaunsi hai?",
-                        ]
-                    elif lang == "hi":
-                        reply = (
-                            f"माफ़ कीजिए{name_suffix}, मैं आपका यह सवाल पूरी तरह समझ नहीं पाया 😊 "
-                            "मैं आपका **Indian Railways AI Assistant** हूँ — नीचे दिए गए विकल्पों में से चुनें कि आप क्या पूछना चाहते हैं:"
-                        )
-                    elif lang == "en":
-                        reply = (
-                            f"Hmm{name_suffix}, I didn't quite catch that 😊 "
-                            "I'm your **Indian Railways AI Assistant** — pick one of these options or tell me what's on your mind:"
-                        )
-                    else:
-                        reply = (
-                            f"Sorry{name_suffix}, ye prompt mujhe clearly samajh nahi aaya 😊 "
-                            "Main aapka **Indian Railways AI Assistant** hoon — neeche diye gaye options me se choose karein ki aap kya puchna chahte hain:"
-                        )
-                    if not (has_previous_results and previous_route_label):
+                    # Layer 6: Context-Anchored Soft Fallback (stays locked to active form / pending slot / active route / focused train!)
+                    reply, quick_suggestions = build_context_anchored_fallback(
+                        u_ctx=u_ctx,
+                        u_state=u_state,
+                        active_booking_context=active_booking_context,
+                        has_previous_results=has_previous_results,
+                        previous_route_label=previous_route_label,
+                        lang=lang,
+                        name_suffix=name_suffix,
+                    )
+                    if (
+                        not (has_previous_results and previous_route_label)
+                        and not (active_booking_context and active_booking_context.get("trainNumber"))
+                        and str(u_state.get("pendingSlot") or "NONE") == "NONE"
+                        and not u_state.get("focusedTrainNumber")
+                    ):
                         suggested_choices = build_default_choices(lang)
-                        quick_suggestions = [
-                            "Delhi se Jodhpur kal SL 3A",
-                            "Weekend trip suggest karo",
-                            "12952 chart",
-                            "Agent ke liye tatkal kab khulta hai?",
-                        ]
 
         computed_state_updates: dict[str, Any] = {}
         if intent == "BOOK_CLARIFY_TRAIN":

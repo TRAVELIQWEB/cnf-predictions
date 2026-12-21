@@ -190,6 +190,7 @@ class SearchParseResponse(BaseModel):
     matchedTrainNumbers: list[str] = Field(default_factory=list)
     seniorStoryHint: dict[str, Any] | None = None
     normalizedPrompt: str | None = None
+    memoryApplied: list[str] = Field(default_factory=list)
     passengers: list[SearchParsedPassenger] = Field(default_factory=list)
     customerMobile: str | None = None
     customerEmail: str | None = None
@@ -283,6 +284,8 @@ class ChatTurnItem(BaseModel):
     recommendedTrainNumber: str | None = None
     recommendedClass: str | None = None
     stateUpdates: dict[str, Any] | None = None
+    memoryUpdates: dict[str, Any] | None = None
+    resolvedPrompt: str | None = None
 
 
 class ChatConverseRequest(BaseModel):
@@ -321,6 +324,8 @@ class ChatConverseResponse(BaseModel):
     recommendedTrainNumber: str | None = None
     recommendedClass: str | None = None
     stateUpdates: dict[str, Any] | None = None
+    memoryUpdates: dict[str, Any] | None = None
+    resolvedPrompt: str | None = None
 
 
 class ChatDispatchRequest(ChatConverseRequest):
