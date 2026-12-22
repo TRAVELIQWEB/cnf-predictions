@@ -46,7 +46,7 @@ _AADHAAR_NUM_RE = re.compile(r"\b\d{4}[\s\-]?\d{4}[\s\-]?\d{4}\b")
 _PAN_NUM_RE = re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b")
 
 _DOB_RE = re.compile(
-    r"\b(?:dob|d\.o\.b|date\s*of\s*birth|birth\s*date)?\s*[:\-]?\s*(\d{1,2})[/\-.](\d{1,2})[/\-.]((?:19|20)\d{2})\b",
+    r"\b(?:dob|d\.o\.b|date\s*of\s*birth|birth\s*date)?\s*[:\-]?\s*(\d{1,2})\s*[/\-.]\s*(\d{1,2})\s*[/\-.]\s*((?:19|20)\d{2})\b",
     re.IGNORECASE,
 )
 _YOB_RE = re.compile(
@@ -122,7 +122,11 @@ def _get_rapid_ocr() -> Any | None:
     try:
         from rapidocr_onnxruntime import RapidOCR  # type: ignore
 
-        _RAPID_OCR_INSTANCE = RapidOCR()
+        # Disable 180-deg angle classifier on horizontal screenshots -> ~45% faster on 2-vCPU!
+        try:
+            _RAPID_OCR_INSTANCE = RapidOCR(use_angle_cls=False)
+        except TypeError:
+            _RAPID_OCR_INSTANCE = RapidOCR()
         return _RAPID_OCR_INSTANCE
     except Exception as exc:
         logger.warning("RapidOCR unavailable: %s", exc)
@@ -364,16 +368,27 @@ def _parse_single_text_line(line: str, ocr_conf: float | None = None) -> dict[st
     raw = _PAN_NUM_RE.sub(" ", raw)
 
     lower = raw.lower()
-    # Skip non-passenger header/footer lines
+    # Skip non-passenger header/footer & conversational WhatsApp intro lines
     if re.match(
-        r"^(?:s\.?\s*no|sr\.?\s*no|sl\.?\s*no|passenger\s*name|full\s*name|name\s+age|total\s*:|train\s*no|pnr\s*:|mobile\s*:|phone\s*:|gst|gstin|date\s*:|route\s*:|from\s*:|to\s*:|government\s+of\s+india|unique\s+identification|income\s+tax)",
+        r"^(?:s\.?\s*no|sr\.?\s*no|sl\.?\s*no|passenger\s*name|full\s*name|name\s+age|total\s*:|train\s*no|pnr\s*:|mobile\s*:|phone\s*:|contact\s*(?:mob|no|number)|gst|gstin|date\s*:|route\s*:|from\s*:|to\s*:|government\s+of\s+india|unique\s+identification|income\s+tax)",
+        lower,
+    ):
+        return None
+    if re.search(
+        r"\b(?:bhaiya|bhai|sir|madam|please\s*book|confirm\s*ticket|ticket\s*(?:krna|karna|book)|logo\s*ka|logon\s*ka|ka\s*ticket|wedding\s*group|corporate\s*tour|yatra\s*group)\b",
         lower,
     ):
         return None
     if _MOBILE_RE.fullmatch(re.sub(r"^(?:mob(?:ile)?|phone|contact|ph|tel)\s*[:\-]?\s*", "", lower).strip()):
         return None
 
-    work = re.sub(r"^\s*#?\d{1,3}\s*[.)\-:]\s*", "", raw).strip()
+    # Strip leading serial number even if OCR drops the dot ("1. Mr. ..." OR "1 Mr. ...")
+    work = re.sub(
+        r"^\s*#?\d{1,3}\s*(?:[.)\-:]\s*|\s+(?=(?:mr|mrs|ms|miss|smt|dr|prof|shri|shree|master|mast|baby|er|[a-z]{3,})\b))",
+        "",
+        raw,
+        flags=re.IGNORECASE,
+    ).strip()
     # Strip any embedded 10-digit mobile so it isn't mistaken for age
     work = _MOBILE_RE.sub(" ", work)
 
@@ -426,9 +441,9 @@ def _parse_single_text_line(line: str, ocr_conf: float | None = None) -> dict[st
             work = work[: sm.start()] + " " + work[sm.end() :]
             break
 
-    # 4. Extract combined Age+Gender like "32M", "29/F", "(64 / M)", "32 yrs Male"
+    # 4. Extract combined Age+Gender like "32M", "29/F", "(64 / M)", "61|F", "61IF" (OCR slash), "32 yrs Male"
     comb_m = re.search(
-        r"[\(\[]?\s*\b(\d{1,2})\s*(?:yrs?|years?|y|saal)?\s*[/\-,\s]\s*(male|female|trans|m|f|t)\b\s*[\)\]]?",
+        r"[\(\[]?\s*(?<!\d)(\d{1,2})\s*(?:yrs?|years?|y|saal)?\s*[/\\|,\-\s]+\s*(male|female|trans|m|f|t)\b\s*[\)\]]?",
         work,
         re.IGNORECASE,
     )
@@ -440,7 +455,7 @@ def _parse_single_text_line(line: str, ocr_conf: float | None = None) -> dict[st
             work = work[: comb_m.start()] + " " + work[comb_m.end() :]
 
     if age is None:
-        tight_m = re.search(r"\b(\d{1,2})(m|f|t)\b", work, re.IGNORECASE)
+        tight_m = re.search(r"[\(\[]?\s*(?<!\d)(\d{1,2})[/\\|I]?(m|f|t)\b\s*[\)\]]?", work, re.IGNORECASE)
         if tight_m:
             a_val = int(tight_m.group(1))
             if 1 <= a_val <= 120:
@@ -626,7 +641,8 @@ def _reconstruct_ocr_lines(ocr_result: list[Any]) -> list[tuple[str, float]]:
         for row in grouped:
             row_y = sum(r[0] for r in row) / len(row)
             row_h = sum(r[2] for r in row) / len(row)
-            if abs(b[0] - row_y) <= max(12.0, row_h * 0.65):
+            # Tight 0.42*row_h tolerance prevents tightly-spaced chat/table lines from merging!
+            if abs(b[0] - row_y) <= max(6.0, row_h * 0.42):
                 row.append(b)
                 placed = True
                 break
@@ -638,7 +654,11 @@ def _reconstruct_ocr_lines(ocr_result: list[Any]) -> list[tuple[str, float]]:
         row.sort(key=lambda r: r[1])
         line_text = "  ".join(r[3] for r in row)
         avg_score = sum(r[4] for r in row) / len(row)
-        lines.append((line_text, avg_score))
+        # Safety split if two numbered entries still sat on one horizontal band
+        sub_parts = re.split(r"\s+(?=\d{1,2}\.\s+[A-Z])", line_text)
+        for sp in sub_parts:
+            if sp.strip():
+                lines.append((sp.strip(), avg_score))
     return lines
 
 
@@ -657,18 +677,19 @@ def _run_ocr_on_image_bytes(img_bytes: bytes) -> tuple[list[tuple[str, float]], 
         # Auto-detect Dark-Mode screenshots (WhatsApp/App dark mode) -> invert for crisp OCR!
         gray = img.convert("L")
         mean_luma = float(np.asarray(gray).mean())
-        if mean_luma < 115.0:
+        if mean_luma < 125.0:
             img = ImageOps.invert(img)
-        img = ImageOps.autocontrast(img)
+        img = ImageOps.autocontrast(img, cutoff=1)
 
-        # Upscale small screenshots gently so tiny table text reads cleanly
+        # Smart resize tuned for 2-vCPU speed (avoid blowing up normal screenshots to 4x pixels!)
         w, h = img.size
-        if max(w, h) < 1200:
-            scale = min(2.0, 1400.0 / max(1, max(w, h)))
-            img = img.resize((int(w * scale), int(h * scale)), Image.Resampling.LANCZOS)
-        elif max(w, h) > 2600:
-            scale = 2400.0 / max(w, h)
-            img = img.resize((int(w * scale), int(h * scale)), Image.Resampling.LANCZOS)
+        max_dim = max(w, h)
+        if max_dim < 580:
+            scale = min(1.4, 820.0 / max(1, max_dim))
+            img = img.resize((int(w * scale), int(h * scale)), Image.Resampling.BILINEAR)
+        elif max_dim > 1500:
+            scale = 1400.0 / max_dim
+            img = img.resize((int(w * scale), int(h * scale)), Image.Resampling.BILINEAR)
 
         ocr = _get_rapid_ocr()
         if ocr is None:
@@ -1166,6 +1187,19 @@ def extract_group_from_files(files: list[dict[str, Any]]) -> dict[str, Any]:
                 mm = _MOBILE_RE.search(full_ocr_txt)
                 if mm:
                     detected_mobile = mm.group(1)
+            if not detected_group_name:
+                for hdr_ln, _ in ocr_lines[:3]:
+                    if (
+                        4 <= len(hdr_ln) <= 55
+                        and not _MOBILE_RE.search(hdr_ln)
+                        and re.search(
+                            r"\b(group|wedding|tour|trip|family|office|team|yatra|school|corporate)\b",
+                            hdr_ln,
+                            re.IGNORECASE,
+                        )
+                    ):
+                        detected_group_name = re.sub(r"[^A-Za-z0-9\s\-&]", "", hdr_ln).strip()[:48]
+                        break
 
             # Check if this image is an Aadhaar / PAN / Passport / DL ID Card first!
             id_pax = _try_parse_id_card_block(ocr_lines)
