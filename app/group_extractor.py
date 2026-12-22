@@ -1265,11 +1265,37 @@ def apply_group_bulk_command(
                     fixed_cnt += 1
         actions_taken.append(f"Auto-fixed {fixed_cnt} field(s) to IRCTC rules")
 
+    def _seat_in_cmd(s: str) -> str | None:
+        if re.search(r"\b(?:side\s*lower|sl)\b", s):
+            return "SL"
+        if re.search(r"\b(?:side\s*upper|su)\b", s):
+            return "SU"
+        if re.search(r"\b(?:lower|lwr|lb|niche|neeche)\b", s):
+            return "LB"
+        if re.search(r"\b(?:middle|mid|mb)\b", s):
+            return "MB"
+        if re.search(r"\b(?:upper|upr|ub|up)\b", s):
+            return "UP"
+        if re.search(r"\b(?:window|ws)\b", s):
+            return "WS"
+        return None
+
+    def _meal_in_cmd(s: str) -> str | None:
+        if re.search(r"\b(?:no\s*food|no\s*meal|food\s*hata|khana\s*hata|bina\s*khana|without\s*food)\b", s):
+            return "D"
+        if re.search(r"\b(?:non[\s\-]?veg)\b", s):
+            return "N"
+        if re.search(r"\bjain\b", s):
+            return "J"
+        if re.search(r"\b(?:veg|vegetarian|shakahari)\b", s):
+            return "V"
+        return None
+
     # 5. Assign Lower Berth to Seniors ("60+ sabko LB de do", "seniors ko lower berth")
     if re.search(r"(?:\b(?:senior|seniors|bujurg|elderly)\b|\b(?:60|58)\s*\+)", lower) and re.search(
         r"\b(?:lb|lower|berth|seat)\b", lower
     ):
-        seat_code = normalize_seat_group(lower) or "LB"
+        seat_code = _seat_in_cmd(lower) or "LB"
         cnt = 0
         for r in rows:
             age = int(r.get("age") or 0)
@@ -1287,7 +1313,7 @@ def apply_group_bulk_command(
                 r["seat"] = None
             actions_taken.append(f"Cleared seat preference for all {len(rows)} rows")
         else:
-            seat_code = normalize_seat_group(lower)
+            seat_code = _seat_in_cmd(lower)
             if seat_code:
                 for r in rows:
                     r["seat"] = seat_code
@@ -1303,7 +1329,7 @@ def apply_group_bulk_command(
                 r["meal"] = None
             actions_taken.append(f"Cleared meal for all {len(rows)} rows")
         else:
-            meal_code = normalize_meal_group(lower)
+            meal_code = _meal_in_cmd(lower)
             if meal_code:
                 for r in rows:
                     r["meal"] = meal_code
