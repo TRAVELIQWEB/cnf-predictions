@@ -16,6 +16,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from app.messy_normalizer import extract_gst_details
+
 IRCTC_MAX_NAME_LEN = 16
 
 _CLASS_PATTERNS: list[tuple[str, str]] = [
@@ -540,6 +542,7 @@ def extract_active_booking_form_action(
     active_ctx: dict[str, Any] | None,
     session_state: dict[str, Any] | None = None,
     user_behavior: dict[str, Any] | None = None,
+    user_memory: dict[str, Any] | None = None,
 ) -> tuple[str | None, dict[str, Any] | None]:
     """Context-aware intent & slot extractor when an inline Expert Booking Form is active.
 
@@ -683,6 +686,24 @@ def extract_active_booking_form_action(
                 "fromSavedRepeat": True,
             }
         return "BOOKING_FORM_EDIT_HELP", {"type": "NO_SAVED_PASSENGERS"}
+
+    # 0.75. GST Paste / Apply Saved GST / Remove GST inside open booking form!
+    mem_facts = user_memory if isinstance(user_memory, dict) else {}
+    saved_gst = mem_facts.get("savedGst") if isinstance(mem_facts.get("savedGst"), dict) else None
+    pasted_gst, _ = extract_gst_details(raw)
+    if pasted_gst and pasted_gst.get("gstNumber"):
+        wants_save_gst = bool(re.search(r"\b(?:yaad\s*rakh\w*|remember|save|store)\b", lower))
+        return "BOOKING_FORM_EDIT", {
+            "type": "UPDATE_FORM",
+            "gstData": pasted_gst,
+            **({"saveGstToMemory": True} if wants_save_gst else {}),
+        }
+    if re.search(r"\b(?:gst|gstin)\b.*\b(?:hata|remove|clear|delete|mat\s+laga)\b|\b(?:remove|clear|delete)\s+gst\b", lower):
+        return "BOOKING_FORM_EDIT", {"type": "UPDATE_FORM", "clearGst": True}
+    if re.search(r"\b(?:saved\s+|mera\s+|my\s+)?gst\s*(?:laga\s*do|lagao|add\s*kar|apply|fill|bhar\s*do|daal\s*do|use)\b|\b(?:apply|use|add)\s+(?:saved\s+|my\s+)?gst\b", lower):
+        if saved_gst and saved_gst.get("gstNumber"):
+            return "BOOKING_FORM_EDIT", {"type": "UPDATE_FORM", "gstData": saved_gst}
+        return "BOOKING_FORM_EDIT_HELP", {"type": "NO_SAVED_GST"}
 
     # 1. Explicit Form Confirmation -> CHECK LIVE FORM ISSUES FIRST!
     if re.fullmatch(

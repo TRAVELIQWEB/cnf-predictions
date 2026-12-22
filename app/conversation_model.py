@@ -857,9 +857,9 @@ class RailConversationModel:
         turn_count = len(turns)
         seed = f"{raw.lower()}|{name}|{turn_count}"
 
-        # 0. Active Inline Booking Form Handoff (Option-2 state-aware + Repeat Passengers + WhatsApp paste!)
+        # 0. Active Inline Booking Form Handoff (Option-2 state-aware + Repeat Passengers + WhatsApp paste + Saved GST!)
         form_intent, form_action = extract_active_booking_form_action(
-            raw, active_booking_context, u_state, u_behavior
+            raw, active_booking_context, u_state, u_behavior, u_memory
         )
         if form_intent and form_action:
             train_lbl = str((active_booking_context or {}).get("trainNumber") or "")
@@ -987,6 +987,28 @@ class RailConversationModel:
                     },
                 }
             if form_intent == "BOOKING_FORM_EDIT_HELP":
+                if form_action.get("type") == "NO_SAVED_GST":
+                    no_gst_reply = (
+                        f"Abhi aapki memory me koi **Saved GST** nahi hai{name_suffix} 😊 "
+                        "Aap seedha GST details yahin paste karein (e.g. `08AABCU9603R1ZM Shree Travels Jaipur 302001 yaad rakhna`) — main turant form me bhar dunga aur aage ke liye save bhi kar lunga!"
+                        if lang != "en"
+                        else f"No saved GST found in your memory yet{name_suffix} 😊 Paste your GSTIN + company name + pincode right here (add `remember` to save it for future bookings)!"
+                    )
+                    return {
+                        "handled": True,
+                        "intent": "BOOKING_FORM_EDIT_HELP",
+                        "confidence": 0.98,
+                        "language": lang,
+                        "reply": no_gst_reply,
+                        "quickSuggestions": ["Meri memory dikhao", "Confirm"],
+                        "suggestedChoices": [],
+                        "bookingAction": None,
+                        "bookingFormAction": None,
+                        "resultQaType": None,
+                        "responseSource": "booking_handoff",
+                        "recommendedTrainNumber": None,
+                        "recommendedClass": None,
+                    }
                 if form_action.get("type") == "NO_SAVED_PASSENGERS":
                     no_saved_reply = (
                         f"Abhi aapke account me koi saved/pichle booking passengers nahi mile{name_suffix}! "
@@ -1282,6 +1304,14 @@ class RailConversationModel:
                         changes.append(f"Class **{upd['travelClass']}**")
                     if upd.get("quota"):
                         changes.append(f"Quota **{upd['quota']}**")
+                    if isinstance(upd.get("gstData"), dict) and upd["gstData"].get("gstNumber"):
+                        g_obj = upd["gstData"]
+                        changes.append(
+                            f"GST **`{g_obj['gstNumber']}`**"
+                            + (f" ({g_obj['gstLegalName']})" if g_obj.get("gstLegalName") else "")
+                        )
+                    if upd.get("clearGst"):
+                        changes.append("GST Details removed")
                     if "dontWantFood" in upd or upd.get("foodChoice"):
                         fc_map = {"D": "No Food", "V": "Veg Meal", "N": "Non-Veg Meal", "J": "Jain Meal"}
                         fc_lbl = fc_map.get(str(upd.get("foodChoice") or ""), "No Food" if upd.get("dontWantFood") else "Food Included")
@@ -1358,6 +1388,11 @@ class RailConversationModel:
                         "pendingSlot": next_pending_slot,
                         "pendingPassengerIndex": next_pending_pax_idx,
                     },
+                    "memoryUpdates": (
+                        {"savedGst": form_action["gstData"]}
+                        if form_action.get("saveGstToMemory") and isinstance(form_action.get("gstData"), dict)
+                        else None
+                    ),
                 }
 
         last_asst_turn = next(

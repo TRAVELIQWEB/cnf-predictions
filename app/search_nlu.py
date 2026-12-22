@@ -17,6 +17,8 @@ from app.messy_normalizer import (
     extract_bare_sms_station_pair,
     extract_fallback_train_numbers,
     extract_flexible_date_plan,
+    extract_gst_details,
+    extract_return_date_from_prompt,
     extract_story_reversed_route,
     extract_story_senior_hint,
     normalize_messy_rail_prompt,
@@ -1236,8 +1238,10 @@ class RailSearchNLUModel:
         tomorrow_iso = (now.date() + timedelta(days=1)).isoformat()
 
         trimmed = prompt.strip()
-        # 0. Pre-normalize ultra-messy Indian SMS shorthand, vowel-dropped cities/trains & glued tokens
-        clean_prompt = normalize_messy_rail_prompt(trimmed)
+        # 0. Extract any pasted GST block first so GSTIN/pincode/address never pollute station or passenger parsing!
+        gst_details, prompt_no_gst = extract_gst_details(trimmed)
+        # 0.1. Pre-normalize ultra-messy Indian SMS shorthand, vowel-dropped cities/trains & glued tokens
+        clean_prompt = normalize_messy_rail_prompt(prompt_no_gst or trimmed)
         # Extract passengers & contact PII first so names/berths (e.g. "Sharma", "SL") never pollute route/train/class parsing
         passengers, customer_mobile, customer_email, prompt_without_pax = (
             extract_passengers_and_contact(clean_prompt)
@@ -1313,8 +1317,18 @@ class RailSearchNLUModel:
             )
         )
 
+        # Guard: if prompt has an explicit round-trip ("Delhi se Jaipur 25 Dec aur wapsi 28 Dec"),
+        # do NOT swap origin/destination into a reverse-only search — keep onward as primary & extract returnDate!
+        has_round_trip_clause = bool(
+            from_st
+            and to_st
+            and re.search(r"\b(?:aur\s+|and\s+)?(?:wapsi|vaapsi|return)\b", prompt_without_pax, re.IGNORECASE)
+        )
         # Handle conversational follow-up ONLY when positive refinement proof exists
-        is_swap = any(t in {"return", "wapsi", "vaapsi", "reverse", "swap", "ulta", "वापसी"} for t in low_tokens)
+        is_swap = (not has_round_trip_clause) and any(
+            t in {"return", "wapsi", "vaapsi", "reverse", "swap", "ulta", "वापसी"}
+            for t in low_tokens
+        )
         if (not from_st or not to_st) and previous_context and (is_swap or has_explicit_refinement_signal):
             prev_from = str(previous_context.get("fromStation") or "").strip().upper()
             prev_to = str(previous_context.get("toStation") or "").strip().upper()
@@ -1358,6 +1372,7 @@ class RailSearchNLUModel:
             date_explicit = True
         elif not candidate_dates:
             candidate_dates = [journey_date]
+        return_date = extract_return_date_from_prompt(prompt_without_pax, now.date(), journey_date)
 
         # 3. Classes (using prompt_without_pax so Side Lower berth "SL" isn't mistaken for Sleeper class)
         classes = classes_explicit
@@ -1614,6 +1629,8 @@ class RailSearchNLUModel:
             "dateExplicit": date_explicit,
             "dateMode": date_mode,
             "candidateDates": candidate_dates,
+            "returnDate": return_date,
+            "gstDetails": gst_details,
             "travelClasses": classes,
             "quota": quota,
             "onlyAvailable": only_available,

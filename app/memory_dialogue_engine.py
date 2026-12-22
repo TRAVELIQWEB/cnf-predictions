@@ -16,6 +16,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from app.messy_normalizer import extract_gst_details
+
 # ---------------------------------------------------------------------------
 # Regexes for Memory Commands & Multi-Turn Continuity
 # ---------------------------------------------------------------------------
@@ -188,6 +190,17 @@ def _format_memory_summary(
         al_txt = ", ".join(f"`{k}` → `{v}`" for k, v in list(aliases.items())[:6])
         lines.append(f"• **Personal Shortcuts:** {al_txt}")
 
+    saved_gst = mf.get("savedGst")
+    if isinstance(saved_gst, dict) and saved_gst.get("gstNumber"):
+        gst_bits = [f"`{saved_gst['gstNumber']}`"]
+        if saved_gst.get("gstLegalName"):
+            gst_bits.append(str(saved_gst["gstLegalName"]))
+        if saved_gst.get("pincode"):
+            gst_bits.append(f"PIN {saved_gst['pincode']}")
+        if saved_gst.get("state"):
+            gst_bits.append(str(saved_gst["state"]))
+        lines.append(f"• **Saved GST:** {' · '.join(gst_bits)}")
+
     freq_routes = beh.get("frequentRoutes") or []
     if freq_routes:
         rt_txt = ", ".join(f"`{r.get('from')}→{r.get('to')}` ({r.get('count', 1)}x)" for r in freq_routes[:3])
@@ -262,6 +275,19 @@ def extract_passive_memory_updates(
     text = (raw or "").strip()
     if not text:
         return updates, descs
+
+    # 0. GST Save / Remember ("mera GST yaad rakhna 08AABCU9603R1ZM Shree Travels 302001", "save my GST ...")
+    gst_obj, _ = extract_gst_details(text)
+    if gst_obj and re.search(
+        r"\b(?:yaad\s*rakh\w*|remember|save|store|mera\s+gst|my\s+gst|default\s+gst)\b",
+        text,
+        re.IGNORECASE,
+    ):
+        updates["savedGst"] = gst_obj
+        g_lbl = f"GST **`{gst_obj['gstNumber']}`**" + (
+            f" ({gst_obj['gstLegalName']})" if gst_obj.get("gstLegalName") else ""
+        )
+        descs.append(g_lbl)
 
     # 1. Home station ("mera home station Jaipur hai", "Jaipur ko mera home station set karo")
     m_home = _SET_HOME_RE.search(text) or _SET_HOME_REV_RE.search(text)
@@ -395,6 +421,8 @@ def handle_memory_command(
             forget_key, forget_lbl = "style", "Reply Style lock"
         elif re.search(r"\b(?:language|hindi|english|hinglish)\b", low):
             forget_key, forget_lbl = "language", "Language lock"
+        elif re.search(r"\b(?:gst|gstin)\b", low):
+            forget_key, forget_lbl = "gst", "Saved GST Details"
         elif re.search(r"\b(?:alias|shortcut|gaon|ghar)\b", low):
             forget_key, forget_lbl = "aliases", "Personal Shortcuts"
         if forget_key:

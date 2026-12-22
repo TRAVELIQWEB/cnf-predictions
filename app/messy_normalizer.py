@@ -383,3 +383,194 @@ def has_messy_route_signal(raw: str, station_index: Any = None) -> bool:
             ):
                 return True
     return False
+
+
+_GST_STATE_CODE_MAP: dict[str, str] = {
+    "01": "JAMMU AND KASHMIR", "02": "HIMACHAL PRADESH", "03": "PUNJAB", "04": "CHANDIGARH",
+    "05": "UTTARAKHAND", "06": "HARYANA", "07": "DELHI", "08": "RAJASTHAN",
+    "09": "UTTAR PRADESH", "10": "BIHAR", "11": "SIKKIM", "12": "ARUNACHAL PRADESH",
+    "13": "NAGALAND", "14": "MANIPUR", "15": "MIZORAM", "16": "TRIPURA",
+    "17": "MEGHALAYA", "18": "ASSAM", "19": "WEST BENGAL", "20": "JHARKHAND",
+    "21": "ODISHA", "22": "CHHATTISGARH", "23": "MADHYA PRADESH", "24": "GUJARAT",
+    "26": "DADRA AND NAGAR HAVELI", "27": "MAHARASHTRA", "29": "KARNATAKA",
+    "30": "GOA", "31": "LAKSHADWEEP", "32": "KERALA", "33": "TAMIL NADU",
+    "34": "PUDUCHERRY", "35": "ANDAMAN AND NICOBAR", "36": "TELANGANA",
+    "37": "ANDHRA PRADESH", "38": "LADAKH",
+}
+
+_GSTIN_RE = re.compile(
+    r"\b((?:0[1-9]|1[0-9]|2[0-7]|29|3[0-8]|96|97|99)[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9])\b",
+    re.IGNORECASE,
+)
+
+
+def extract_gst_details(raw_prompt: str) -> tuple[dict[str, str] | None, str]:
+    """Extracts Indian GSTIN + Company Name + Address + Pincode + State (auto-derived from GST state code!)
+    from pasted WhatsApp/invoice text or chat messages.
+    Returns `(gst_dict_or_none, prompt_with_gst_lines_cleaned)`.
+    """
+    text = (raw_prompt or "").strip()
+    if not text:
+        return None, raw_prompt
+    m_gst = _GSTIN_RE.search(text)
+    if not m_gst:
+        return None, raw_prompt
+
+    gst_num = m_gst.group(1).upper()
+    state_code = gst_num[:2]
+    derived_state = _GST_STATE_CODE_MAP.get(state_code, "")
+
+    # Extract 6-digit Indian pincode (avoid matching 10-digit mobile or 5-digit train numbers)
+    m_pin = re.search(
+        r"(?:pin(?:code)?\s*[:=\-]?\s*)?(?<!\d)([1-9]\d{5})(?!\d)",
+        text,
+        re.IGNORECASE,
+    )
+    pincode = m_pin.group(1) if m_pin else ""
+
+    # Structured label extraction (works great on pasted GST slips / WhatsApp forwards)
+    def _field(pat: str) -> str:
+        mf = re.search(pat, text, re.IGNORECASE | re.MULTILINE)
+        if not mf:
+            return ""
+        val = re.sub(r"\s+", " ", mf.group(1)).strip(" ,;:-")
+        return val[:80]
+
+    legal_name = _field(
+        r"(?:gst\s*(?:legal\s*)?name|company(?:\s*name)?|firm(?:\s*name)?|business(?:\s*name)?|trade\s*name|entity)\s*[:=\-]\s*([^\n,|]{2,65})"
+    )
+    address = _field(
+        r"(?:gst\s*address|address|addr|flat|building|office\s*addr)\s*[:=\-]\s*([^\n|]{3,90})"
+    )
+    street = _field(r"(?:street|road|marg|lane)\s*[:=\-]\s*([^\n,|]{2,50})")
+    area = _field(r"(?:area|locality|sector|nagar|colony)\s*[:=\-]\s*([^\n,|]{2,50})")
+    city = _field(r"(?:city|dist(?:rict)?|town)\s*[:=\-]\s*([A-Za-z\s]{2,30})")
+    explicit_state = _field(r"(?:state)\s*[:=\-]\s*([A-Za-z\s]{2,30})")
+
+    # Fallback: if no explicit Company Name label, infer text right after GSTIN on same line
+    if not legal_name:
+        after_gst = text[m_gst.end() :].split("\n", 1)[0]
+        after_gst = re.sub(r"\b(?:pin(?:code)?|mob(?:ile)?|phone)\b.*$", "", after_gst, flags=re.IGNORECASE)
+        after_gst = re.sub(r"(?<!\d)[1-9]\d{5}(?!\d)", " ", after_gst)
+        after_gst = re.sub(r"(?<!\d)[6-9]\d{9}(?!\d)", " ", after_gst)
+        after_gst = re.sub(
+            r"\b(?:yaad\s*rakh\w*|remember|save|karo|krdo|kardo|laga\s*do|lagao|add|apply|gst|gstin|number|no\.?|hai|h|please|mera|my)\b",
+            " ",
+            after_gst,
+            flags=re.IGNORECASE,
+        )
+        parts = [p.strip(" ,;:-") for p in re.split(r"[,/|]", after_gst) if p.strip(" ,;:-")]
+        if parts:
+            cand_name = re.sub(r"[^A-Za-z0-9\s.&()\-]", " ", parts[0])
+            cand_name = re.sub(r"\s+", " ", cand_name).strip()
+            if len(cand_name) >= 3:
+                legal_name = cand_name[:60]
+            if len(parts) >= 2 and not address:
+                address = ", ".join(parts[1:])[:80]
+
+    # Clean GST lines/token from prompt so search NLU doesn't confuse GST text with stations/passengers
+    cleaned_lines: list[str] = []
+    for ln in text.splitlines():
+        if _GSTIN_RE.search(ln) or re.match(
+            r"^\s*(?:gst(?:in)?|gst\s*(?:legal\s*)?name|company(?:\s*name)?|firm(?:\s*name)?|gst\s*address|address|pincode|pin|state|city)\s*[:=\-]",
+            ln,
+            re.IGNORECASE,
+        ):
+            # Keep non-GST prefix if GST was inline at the end of a search sentence
+            if _GSTIN_RE.search(ln) and re.search(r"\b(?:se|to|from)\b", ln[: ln.upper().find(gst_num)], re.IGNORECASE):
+                prefix = re.sub(
+                    r"(?:\bwith\s+)?\bgst(?:in)?\b.*$",
+                    "",
+                    ln,
+                    flags=re.IGNORECASE,
+                ).strip(" ,;-")
+                if prefix:
+                    cleaned_lines.append(prefix)
+            continue
+        cleaned_lines.append(ln)
+
+    cleaned_prompt = "\n".join(cleaned_lines).strip()
+    gst_obj = {
+        "gstNumber": gst_num,
+        "gstLegalName": legal_name,
+        "gstAddress": address,
+        "street": street,
+        "area": area,
+        "pincode": pincode,
+        "city": city.upper() if city else "",
+        "state": (explicit_state or derived_state).upper(),
+    }
+    return gst_obj, cleaned_prompt
+
+
+def extract_return_date_from_prompt(
+    normalized_prompt: str,
+    today: date,
+    onward_date_iso: str,
+) -> str | None:
+    """Detects a secondary return-trip date in a round-trip prompt, e.g.:
+      - 'Delhi se Jaipur 25 Dec aur wapsi 28 Dec 3A' -> '2026-12-28'
+      - 'Mumbai to Goa tomorrow return 29 dec' -> '2026-12-29'
+      - 'NDLS to JP kal aur return parso' -> day after tomorrow
+    """
+    low = (normalized_prompt or "").lower()
+    m_ret = re.search(
+        r"\b(?:aur\s+|and\s+)?(?:wapsi|vaapsi|return(?:\s+trip|\s+on|\s+date)?|lotna|lautna)\s+(?:on\s+|ko\s+)?([^\n,;]{2,26})",
+        low,
+    )
+    if not m_ret:
+        return None
+    tail = m_ret.group(1).strip()
+    try:
+        onward_d = date.fromisoformat(onward_date_iso)
+    except ValueError:
+        onward_d = today
+
+    max_arp = today + timedelta(days=60)
+    cand: date | None = None
+
+    if re.search(r"\b(?:parso|parson|day\s+after)\b", tail):
+        cand = today + timedelta(days=2)
+    elif re.search(r"\b(?:kal|tomorrow)\b", tail):
+        cand = today + timedelta(days=1)
+    elif re.search(r"\b(?:agla\s+din|next\s+day)\b", tail):
+        cand = onward_d + timedelta(days=1)
+    else:
+        m_dm = re.search(
+            r"\b(\d{1,2})\s*(?:st|nd|rd|th)?\s*(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b",
+            tail,
+        )
+        m_sl = re.search(r"\b(\d{1,2})[/-](\d{1,2})(?:[/-](20\d{2}))?\b", tail)
+        m_day_only = re.search(r"^(\d{1,2})\s*(?:ko|tarikh)?\b", tail)
+        if m_dm:
+            dd = int(m_dm.group(1))
+            mm = _MONTH_NUMS.get(m_dm.group(2))
+            if mm:
+                yr = onward_d.year
+                max_d = calendar.monthrange(yr, mm)[1]
+                if 1 <= dd <= max_d:
+                    c = date(yr, mm, dd)
+                    if c < onward_d:
+                        yr2 = yr + 1
+                        if dd <= calendar.monthrange(yr2, mm)[1]:
+                            c = date(yr2, mm, dd)
+                    cand = c
+        elif m_sl:
+            dd, mm = int(m_sl.group(1)), int(m_sl.group(2))
+            yr = int(m_sl.group(3)) if m_sl.group(3) else onward_d.year
+            if 1 <= mm <= 12 and 1 <= dd <= calendar.monthrange(yr, mm)[1]:
+                c = date(yr, mm, dd)
+                if not m_sl.group(3) and c < onward_d:
+                    if dd <= calendar.monthrange(yr + 1, mm)[1]:
+                        c = date(yr + 1, mm, dd)
+                cand = c
+        elif m_day_only:
+            dd = int(m_day_only.group(1))
+            if 1 <= dd <= calendar.monthrange(onward_d.year, onward_d.month)[1]:
+                c = date(onward_d.year, onward_d.month, dd)
+                if c >= onward_d:
+                    cand = c
+
+    if cand and onward_d <= cand <= max_arp:
+        return cand.isoformat()
+    return None

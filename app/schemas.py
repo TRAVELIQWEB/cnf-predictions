@@ -174,6 +174,8 @@ class SearchParseResponse(BaseModel):
     dateExplicit: bool = False
     dateMode: str = "EXACT"
     candidateDates: list[str] = Field(default_factory=list)
+    returnDate: str | None = None
+    gstDetails: dict[str, Any] | None = None
     travelClasses: list[str]
     quota: str
     onlyAvailable: bool
