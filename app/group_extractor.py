@@ -441,7 +441,7 @@ def _parse_single_text_line(line: str, ocr_conf: float | None = None) -> dict[st
             work = work[: sm.start()] + " " + work[sm.end() :]
             break
 
-    # 4. Extract combined Age+Gender like "32M", "29/F", "(64 / M)", "61|F", "61IF" (OCR slash), "32 yrs Male"
+    # 4. Extract combined Age+Gender ("32M", "29/F", "(64 / M)") AND reversed Gender+Age ("M 42", "F/29", "Female 29")
     comb_m = re.search(
         r"[\(\[]?\s*(?<!\d)(\d{1,2})\s*(?:yrs?|years?|y|saal)?\s*[/\\|,\-\s]+\s*(male|female|trans|m|f|t)\b\s*[\)\]]?",
         work,
@@ -455,6 +455,19 @@ def _parse_single_text_line(line: str, ocr_conf: float | None = None) -> dict[st
             work = work[: comb_m.start()] + " " + work[comb_m.end() :]
 
     if age is None:
+        rev_comb_m = re.search(
+            r"[\(\[]?\s*\b(male|female|trans|m|f|t)\s*[/\\|,\-\s]+\s*(\d{1,2})(?!\d)\s*(?:yrs?|years?|y|saal)?\s*[\)\]]?",
+            work,
+            re.IGNORECASE,
+        )
+        if rev_comb_m:
+            a_val = int(rev_comb_m.group(2))
+            if 1 <= a_val <= 120:
+                age = a_val
+                gender = normalize_gender_group(rev_comb_m.group(1))
+                work = work[: rev_comb_m.start()] + " " + work[rev_comb_m.end() :]
+
+    if age is None:
         tight_m = re.search(r"[\(\[]?\s*(?<!\d)(\d{1,2})[/\\|I]?(m|f|t)\b\s*[\)\]]?", work, re.IGNORECASE)
         if tight_m:
             a_val = int(tight_m.group(1))
@@ -463,19 +476,7 @@ def _parse_single_text_line(line: str, ocr_conf: float | None = None) -> dict[st
                 gender = normalize_gender_group(tight_m.group(2))
                 work = work[: tight_m.start()] + " " + work[tight_m.end() :]
 
-    # 5. Extract standalone gender & age if still missing
-    if gender is None:
-        gm = re.search(r"\b(male|female|transgender|trans|lady|ladies|boy|girl)\b", work, re.IGNORECASE)
-        if gm:
-            gender = normalize_gender_group(gm.group(1))
-            work = work[: gm.start()] + " " + work[gm.end() :]
-        else:
-            # Trailing single M/F token
-            gm2 = re.search(r"(?:^|[\s,/\-|])(m|f|t)(?:[\s,/\-|]|$)", work, re.IGNORECASE)
-            if gm2 and age is not None:
-                gender = normalize_gender_group(gm2.group(1))
-                work = work[: gm2.start(1)] + " " + work[gm2.end(1) :]
-
+    # 5. Extract standalone age & gender (age first so standalone M/F anywhere on the line also matches!)
     if age is None:
         am = re.search(r"\b(?:age\s*[:\-]?\s*)?(\d{1,2})\s*(?:yrs?|years?|y|saal)?\b", work, re.IGNORECASE)
         if am:
@@ -483,6 +484,17 @@ def _parse_single_text_line(line: str, ocr_conf: float | None = None) -> dict[st
             if 1 <= a_val <= 120:
                 age = a_val
                 work = work[: am.start()] + " " + work[am.end() :]
+
+    if gender is None:
+        gm = re.search(r"\b(male|female|transgender|trans|lady|ladies|boy|girl)\b", work, re.IGNORECASE)
+        if gm:
+            gender = normalize_gender_group(gm.group(1))
+            work = work[: gm.start()] + " " + work[gm.end() :]
+        else:
+            gm2 = re.search(r"(?:^|[\s,/\-|])(m|f|t)(?:[\s,/\-|]|$)", work, re.IGNORECASE)
+            if gm2 and age is not None:
+                gender = normalize_gender_group(gm2.group(1))
+                work = work[: gm2.start(1)] + " " + work[gm2.end(1) :]
 
     # Strip trailing noise words & punctuation
     work = re.sub(r"\b(?:age|sex|gender|berth|seat|meal|food|pax|passenger|years?|yrs?|saal|chahiye|dena|do)\b", " ", work, flags=re.IGNORECASE)
