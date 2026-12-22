@@ -90,26 +90,21 @@ _MALE_FIRST_NAMES = {
 }
 
 
+def _has_pkg(module_name: str) -> bool:
+    return bool(importlib.util.find_spec(module_name))
+
+
 def get_group_extractor_capabilities() -> dict[str, Any]:
-    """Report which optional CPU extraction engines are installed in the active Python env."""
-    has_pillow = bool(importlib.util.find_spec("PIL"))
-    has_pdfplumber = bool(importlib.util.find_spec("pdfplumber"))
-    has_pymupdf = bool(importlib.util.find_spec("fitz"))
-    has_rapidocr = bool(importlib.util.find_spec("rapidocr_onnxruntime"))
+    """Report high-level feature readiness (never exposes internal package names or shell commands)."""
+    has_pillow = _has_pkg("PIL")
+    has_pdfplumber = _has_pkg("pdfplumber")
+    has_pymupdf = _has_pkg("fitz")
+    has_rapidocr = _has_pkg("rapidocr_onnxruntime")
     return {
         "excelAndTextReady": True,
         "pdfReady": has_pdfplumber or has_pymupdf,
         "screenshotOcrReady": has_pillow and has_rapidocr,
         "scannedPdfOcrReady": has_pillow and has_pymupdf and has_rapidocr,
-        "packages": {
-            "pillow": has_pillow,
-            "pdfplumber": has_pdfplumber,
-            "pymupdf": has_pymupdf,
-            "rapidocr_onnxruntime": has_rapidocr,
-        },
-        "installCommand": (
-            "pip install pillow pdfplumber pymupdf rapidocr-onnxruntime"
-        ),
     }
 
 
@@ -678,8 +673,7 @@ def _run_ocr_on_image_bytes(img_bytes: bytes) -> tuple[list[tuple[str, float]], 
     caps = get_group_extractor_capabilities()
     if not caps["screenshotOcrReady"]:
         return [], (
-            "Screenshot/Image OCR engine abhi server par installed nahi hai. "
-            f"VPS par run karein: `{caps['installCommand']}`"
+            "Screenshot/Image OCR abhi server par enabled nahi hai — kripya Excel/CSV upload karein ya text paste karein."
         )
     try:
         import numpy as np  # type: ignore
@@ -705,7 +699,7 @@ def _run_ocr_on_image_bytes(img_bytes: bytes) -> tuple[list[tuple[str, float]], 
 
         ocr = _get_rapid_ocr()
         if ocr is None:
-            return [], "RapidOCR initialization failed on server."
+            return [], "Image OCR service is temporarily unavailable."
 
         res, _ = ocr(np.asarray(img))
         return _reconstruct_ocr_lines(res or []), None
@@ -1100,13 +1094,13 @@ def extract_group_from_files(files: list[dict[str, Any]]) -> dict[str, Any]:
             caps = get_group_extractor_capabilities()
             if not caps["pdfReady"]:
                 warnings.append(
-                    f"{fname}: PDF reader server par installed nahi hai. VPS par run karein: `{caps['installCommand']}`"
+                    f"{fname}: PDF extraction abhi server par enabled nahi hai — kripya Excel/CSV upload karein ya text paste karein."
                 )
                 continue
 
             pdf_extracted_any = False
-            # 2a. Try pdfplumber tables + text
-            if caps["packages"]["pdfplumber"]:
+            # 2a. Try digital PDF tables + text
+            if _has_pkg("pdfplumber"):
                 try:
                     import pdfplumber  # type: ignore
 
@@ -1132,8 +1126,8 @@ def extract_group_from_files(files: list[dict[str, Any]]) -> dict[str, Any]:
                 except Exception as exc:
                     logger.warning("pdfplumber failed on %s: %s", fname, exc)
 
-            # 2b. Fallback: PyMuPDF text OR scanned-page OCR
-            if not pdf_extracted_any and caps["packages"]["pymupdf"]:
+            # 2b. Fallback: fast PDF text OR scanned-page OCR
+            if not pdf_extracted_any and _has_pkg("fitz"):
                 try:
                     import fitz  # type: ignore
 
@@ -1176,7 +1170,7 @@ def extract_group_from_files(files: list[dict[str, Any]]) -> dict[str, Any]:
 
             if not pdf_extracted_any and not any(fname in w for w in warnings):
                 warnings.append(
-                    f"{fname}: Scanned PDF ya empty table mila — agar OCR chahiye to `{caps['installCommand']}` install karein."
+                    f"{fname}: Is PDF me readable passenger rows nahi mili — kripya clear PDF ya screenshot upload karein."
                 )
             continue
 
