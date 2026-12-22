@@ -1,3 +1,4 @@
+import asyncio
 import hmac
 import logging
 import os
@@ -29,10 +30,19 @@ from app.features import (
     request_to_features,
     requests_to_features,
 )
+from app.group_extractor import (
+    apply_group_bulk_command,
+    extract_group_from_files,
+    extract_group_from_text_or_grid,
+    get_group_extractor_capabilities,
+)
 from app.model_store import ModelStore
 from app.schemas import (
     AvailabilityPredictionRequest,
     BulkPredictionItemResponse,
+    GroupBulkCommandRequest,
+    GroupExtractFilesRequest,
+    GroupExtractTextRequest,
     BulkPredictionRequest,
     BulkPredictionResponse,
     ChatConverseRequest,
@@ -673,6 +683,49 @@ def create_app(
                             }
                     parsed_search = None
         return ChatDispatchResponse(**res, parsedSearch=parsed_search)
+
+    # ================= ISOLATED AI GROUP-BOOKING UNSTRUCTURED EXTRACTOR =================
+    ocr_semaphore = asyncio.Semaphore(2)
+
+    @application.get(
+        "/v1/group/capabilities",
+        tags=["group-import"],
+        dependencies=[Depends(require_api_key)],
+    )
+    def group_capabilities_ep() -> dict:
+        return get_group_extractor_capabilities()
+
+    @application.post(
+        "/v1/group/extract-text",
+        tags=["group-import"],
+        dependencies=[Depends(require_api_key)],
+    )
+    def group_extract_text_ep(payload: GroupExtractTextRequest) -> dict:
+        return extract_group_from_text_or_grid(
+            raw_text=payload.rawText,
+            grid_rows=payload.gridRows,
+            file_name=payload.fileName,
+        )
+
+    @application.post(
+        "/v1/group/extract-files",
+        tags=["group-import"],
+        dependencies=[Depends(require_api_key)],
+    )
+    async def group_extract_files_ep(payload: GroupExtractFilesRequest) -> dict:
+        async with ocr_semaphore:
+            return await asyncio.to_thread(
+                extract_group_from_files,
+                [f.model_dump() for f in payload.files],
+            )
+
+    @application.post(
+        "/v1/group/bulk-command",
+        tags=["group-import"],
+        dependencies=[Depends(require_api_key)],
+    )
+    def group_bulk_command_ep(payload: GroupBulkCommandRequest) -> dict:
+        return apply_group_bulk_command(payload.command, payload.passengers)
 
     return application
 

@@ -346,3 +346,32 @@ class ChatModelInfoResponse(BaseModel):
     model_version: str | None = None
     trained_at: str | None = None
     metrics: dict[str, Any] = Field(default_factory=dict)
+
+
+class GroupExtractTextRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    rawText: str | None = None
+    gridRows: list[list[Any]] | None = None
+    fileName: str | None = None
+
+
+class GroupFileItem(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    fileName: str
+    mimeType: str = ""
+    dataBase64: str
+
+
+class GroupExtractFilesRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    files: list[GroupFileItem] = Field(default_factory=list, max_length=6)
+
+
+class GroupBulkCommandRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    command: Annotated[str, Field(min_length=1, max_length=600)]
+    passengers: list[dict[str, Any]] = Field(default_factory=list)

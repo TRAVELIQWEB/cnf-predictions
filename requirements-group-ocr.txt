@@ -1,0 +1,7 @@
+# Optional CPU-only dependencies for PDF + Screenshot / ID-Card OCR in Group Smart Import
+# Install on VPS inside .venv:
+#   .venv/bin/pip install -r requirements-group-ocr.txt
+pillow>=10.3,<12
+pdfplumber>=0.11,<1
+pymupdf>=1.24,<2
+rapidocr-onnxruntime>=1.3,<2
