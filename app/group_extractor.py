@@ -341,7 +341,7 @@ def _parse_age_value(raw: Any) -> int | None:
     yob_m = _YOB_RE.search(s)
     if yob_m:
         return _yob_to_age(int(yob_m.group(1)))
-    m = re.search(r"\b(\d{1,3})\b", s)
+    m = re.search(r"(?<!\d)(\d{1,3})(?!\d)", s)
     if m:
         val = int(m.group(1))
         if 1 <= val <= 120:
