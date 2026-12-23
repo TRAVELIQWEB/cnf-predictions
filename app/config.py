@@ -15,6 +15,7 @@ CONVERSATION_MODEL_PATH = Path(
 )
 APP_ENV = os.getenv("APP_ENV", "development").strip().lower()
 API_KEY = os.getenv("API_KEY", "")
+WALLET_API_KEY = os.getenv("WALLET_API_KEY", "")
 MODEL_RELOAD_INTERVAL_SECONDS = max(
     0.0,
     float(os.getenv("MODEL_RELOAD_INTERVAL_SECONDS", "30")),

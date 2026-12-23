@@ -375,3 +375,10 @@ class GroupBulkCommandRequest(BaseModel):
 
     command: Annotated[str, Field(min_length=1, max_length=600)]
     passengers: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class PassportExtractRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    files: list[GroupFileItem] = Field(default_factory=list, min_length=1, max_length=2)
+

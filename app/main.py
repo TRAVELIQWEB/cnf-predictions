@@ -22,6 +22,7 @@ from app.config import (
     CONVERSATION_MODEL_PATH,
     MODEL_PATH,
     SEARCH_MODEL_PATH,
+    WALLET_API_KEY,
 )
 from app.conversation_store import ConversationModelStore
 from app.converter import convert_prediction_fields, is_closed_booking_status
@@ -35,6 +36,10 @@ from app.group_extractor import (
     extract_group_from_files,
     extract_group_from_text_or_grid,
     get_group_extractor_capabilities,
+)
+from app.passport_extractor import (
+    extract_passport_from_files,
+    get_passport_extractor_capabilities,
 )
 from app.model_store import ModelStore
 from app.schemas import (
@@ -52,6 +57,7 @@ from app.schemas import (
     ChatModelInfoResponse,
     ModelInfoResponse,
     ModelReloadResponse,
+    PassportExtractRequest,
     PredictionRequest,
     PredictionResponse,
     SearchModelInfoResponse,
@@ -80,6 +86,7 @@ def create_app(
     api_key: str | None = None,
     search_model_store: SearchModelStore | None = None,
     conversation_model_store: ConversationModelStore | None = None,
+    wallet_api_key: str | None = None,
 ) -> FastAPI:
     store = model_store or ModelStore(MODEL_PATH)
     search_store = search_model_store or SearchModelStore(SEARCH_MODEL_PATH)
@@ -87,6 +94,9 @@ def create_app(
         CONVERSATION_MODEL_PATH
     )
     configured_api_key = API_KEY if api_key is None else api_key
+    configured_wallet_api_key = (
+        WALLET_API_KEY if wallet_api_key is None else wallet_api_key
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -119,6 +129,27 @@ def create_app(
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid or missing API key",
+                headers={"WWW-Authenticate": "ApiKey"},
+            )
+
+    async def require_wallet_api_key(
+        x_wallet_api_key: Annotated[
+            str | None, Header(alias="X-Wallet-API-Key")
+        ] = None,
+        x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
+    ) -> None:
+        if len(configured_wallet_api_key) < 32:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="A strong WALLET_API_KEY of at least 32 characters must be configured",
+            )
+        provided_key = x_wallet_api_key or x_api_key
+        if not provided_key or not hmac.compare_digest(
+            provided_key, configured_wallet_api_key
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or missing Wallet API key",
                 headers={"WWW-Authenticate": "ApiKey"},
             )
 
@@ -726,6 +757,28 @@ def create_app(
     )
     def group_bulk_command_ep(payload: GroupBulkCommandRequest) -> dict:
         return apply_group_bulk_command(payload.command, payload.passengers)
+
+    # ================= PASSPORT EXTRACTOR (SEPARATE WALLET_API_KEY) =================
+
+    @application.get(
+        "/v1/passport/capabilities",
+        tags=["passport"],
+        dependencies=[Depends(require_wallet_api_key)],
+    )
+    def passport_capabilities_ep() -> dict:
+        return get_passport_extractor_capabilities()
+
+    @application.post(
+        "/v1/passport/extract",
+        tags=["passport"],
+        dependencies=[Depends(require_wallet_api_key)],
+    )
+    async def passport_extract_ep(payload: PassportExtractRequest) -> dict:
+        async with ocr_semaphore:
+            return await asyncio.to_thread(
+                extract_passport_from_files,
+                [f.model_dump() for f in payload.files],
+            )
 
     return application
 
